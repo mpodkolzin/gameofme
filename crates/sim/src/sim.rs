@@ -1,0 +1,657 @@
+//! The simulation: a world, a rule set, the particles, and the fixed-timestep step.
+
+use crate::{AllPairs, NeighbourSearch, Particles, RuleSet, SimError, Vec2, World};
+
+/// A running simulation. It owns its rule set and its timestep, so neither can vary from
+/// step to step by accident.
+///
+/// `N` is the neighbour search. The default, [`AllPairs`], is what [`Simulation::new`] uses,
+/// so most code never names the parameter.
+#[derive(Debug, Clone)]
+pub struct Simulation<N: NeighbourSearch = AllPairs> {
+    world: World,
+    rules: RuleSet,
+    particles: Particles,
+    dt: f32,
+    search: N,
+    /// Scratch buffer for the force sums, reused across steps.
+    forces: Vec<Vec2>,
+    steps: u64,
+}
+
+impl Simulation<AllPairs> {
+    /// Builds a simulation that uses the all-pairs neighbour search.
+    /// See [`Simulation::with_search`] for the checks.
+    pub fn new(
+        world: World,
+        rules: RuleSet,
+        particles: Particles,
+        dt: f32,
+    ) -> Result<Self, SimError> {
+        Self::with_search(world, rules, particles, dt, AllPairs::default())
+    }
+}
+
+impl<N: NeighbourSearch> Simulation<N> {
+    /// Builds a simulation with an explicit neighbour search.
+    ///
+    /// Returns `InvalidTimestep` unless `dt` is finite and greater than zero, and
+    /// `ColourOutOfRange` unless every particle colour is below `rules.colours()`. Every
+    /// position is passed through `world.wrap`, so positions are in range from step 0.
+    pub fn with_search(
+        world: World,
+        rules: RuleSet,
+        mut particles: Particles,
+        dt: f32,
+        search: N,
+    ) -> Result<Self, SimError> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(SimError::InvalidTimestep);
+        }
+        check_colours(&particles, &rules)?;
+        for position in &mut particles.positions {
+            *position = world.wrap(*position);
+        }
+        Ok(Simulation {
+            world,
+            rules,
+            particles,
+            dt,
+            search,
+            forces: Vec::new(),
+            steps: 0,
+        })
+    }
+
+    /// Advances the simulation by one timestep. Never fails and never produces a non-finite
+    /// value: every input was validated on the way in.
+    ///
+    /// The order of operations follows the design (section 1.3) literally. All forces are
+    /// computed from the old state before any particle moves.
+    pub fn step(&mut self) {
+        let params = *self.rules.params();
+        let n = self.particles.len();
+
+        // 1. Let the search see the positions this step reads.
+        self.search
+            .prepare(&self.world, &self.particles.positions, params.r_attract);
+
+        // 2. Force sums. Reads only the old state, writes only `forces`.
+        self.forces.resize(n, Vec2::ZERO);
+        let world = &self.world;
+        let rules = &self.rules;
+        let search = &self.search;
+        let positions = &self.particles.positions;
+        let colours = &self.particles.colours;
+        for (i, slot) in self.forces.iter_mut().enumerate() {
+            let mut sum = Vec2::ZERO;
+            let mut last: Option<usize> = None;
+            search.for_each_candidate(i, |j| {
+                // The neighbour contract: strictly ascending, so no repeats. A search that
+                // breaks it would give a wrong force sum without any other symptom.
+                debug_assert!(
+                    last.is_none_or(|prev| j > prev),
+                    "neighbour search visited {j} after {last:?} for particle {i}"
+                );
+                last = Some(j);
+                if j == i {
+                    return;
+                }
+                let dv = world.delta(positions[i], positions[j]);
+                // In f64 (design amendment 7.1): the f32 squares overflow for far pairs and
+                // underflow to zero for very close ones, and either would drop the pair.
+                let (dx, dy) = (dv.x as f64, dv.y as f64);
+                let d = (dx * dx + dy * dy).sqrt() as f32;
+                if d == 0.0 || d >= params.r_attract {
+                    return;
+                }
+                let f = crate::force(d, rules.weight(colours[i], colours[j]), &params);
+                sum += Vec2::new(dv.x / d, dv.y / d) * f;
+            });
+            *slot = sum;
+        }
+
+        // 3. Friction factor, once per step.
+        let damp = damping(params.friction, self.dt);
+
+        // 4. Integrate each particle in place from its own state and its own force.
+        let dt = self.dt;
+        let (w, h) = (world.width(), world.height());
+        let state = self
+            .particles
+            .positions
+            .iter_mut()
+            .zip(self.particles.velocities.iter_mut())
+            .zip(self.forces.iter());
+        for ((position, velocity), force) in state {
+            let accelerated = Vec2::new(
+                accelerate(velocity.x, force.x, params.force_strength, dt),
+                accelerate(velocity.y, force.y, params.force_strength, dt),
+            );
+            let v = limit_speed(accelerated * damp, params.max_speed);
+            let disp = Vec2::new(
+                (v.x * dt).clamp(-f32::MAX, f32::MAX),
+                (v.y * dt).clamp(-f32::MAX, f32::MAX),
+            );
+            *velocity = v;
+            *position = world.wrap(*position + Vec2::new(disp.x % w, disp.y % h));
+        }
+
+        // 5.
+        self.steps += 1;
+    }
+
+    /// The particles in their current state.
+    pub fn particles(&self) -> &Particles {
+        &self.particles
+    }
+
+    /// The world.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// The rule set in force.
+    pub fn rules(&self) -> &RuleSet {
+        &self.rules
+    }
+
+    /// Replaces the rule set. Returns `ColourOutOfRange`, leaving the old rules in place,
+    /// unless every particle colour is below `rules.colours()`.
+    pub fn set_rules(&mut self, rules: RuleSet) -> Result<(), SimError> {
+        check_colours(&self.particles, &rules)?;
+        self.rules = rules;
+        Ok(())
+    }
+
+    /// The fixed timestep.
+    pub fn dt(&self) -> f32 {
+        self.dt
+    }
+
+    /// How many steps have been taken.
+    pub fn step_count(&self) -> u64 {
+        self.steps
+    }
+}
+
+/// Checks that every particle colour indexes into the rule set's matrix.
+fn check_colours(particles: &Particles, rules: &RuleSet) -> Result<(), SimError> {
+    let colours = rules.colours();
+    if particles.colours.iter().all(|c| (*c as usize) < colours) {
+        Ok(())
+    } else {
+        Err(SimError::ColourOutOfRange)
+    }
+}
+
+/// The factor velocities are multiplied by each step.
+///
+/// This is the only call in the core that is not an IEEE-exact operation: `exp` comes from
+/// the platform maths library. It is kept in this one function so a portable implementation
+/// can be swapped in if determinism across machines is ever required.
+fn damping(friction: f32, dt: f32) -> f32 {
+    (-(friction * dt)).exp()
+}
+
+/// One velocity component after the force is applied: strength first, then `dt`, so that a
+/// zero force stays zero even when `strength * dt` would overflow. The clamp keeps an
+/// overflowed component finite so that damping to zero cannot produce `inf * 0`.
+fn accelerate(v: f32, force: f32, strength: f32, dt: f32) -> f32 {
+    let v = v + (force * strength) * dt;
+    v.clamp(-f32::MAX, f32::MAX)
+}
+
+/// Scales `v` down to length `max` if it is longer. The length is computed in `f64` so the
+/// squares cannot overflow.
+fn limit_speed(v: Vec2, max: f32) -> Vec2 {
+    let (x, y, m) = (v.x as f64, v.y as f64, max as f64);
+    let s2 = x * x + y * y;
+    if s2 > m * m {
+        let k = m / s2.sqrt();
+        Vec2::new((x * k) as f32, (y * k) as f32)
+    } else {
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Params;
+
+    const DT: f32 = 1.0 / 60.0;
+
+    fn world() -> World {
+        World::new(100.0, 100.0).unwrap()
+    }
+
+    /// One colour with the given self-weight.
+    fn one_colour(weight: f32, params: Params) -> RuleSet {
+        RuleSet::new(1, vec![weight], params).unwrap()
+    }
+
+    fn frictionless() -> Params {
+        Params {
+            friction: 0.0,
+            ..Params::default()
+        }
+    }
+
+    /// Radii small enough that two particles 2 apart sit exactly at `r_peak`.
+    fn short_range() -> Params {
+        Params {
+            r_repel: 0.0,
+            r_peak: 2.0,
+            r_attract: 10.0,
+            friction: 0.0,
+            ..Params::default()
+        }
+    }
+
+    fn at_rest(positions: Vec<Vec2>, colours: Vec<u8>) -> Particles {
+        let velocities = vec![Vec2::ZERO; positions.len()];
+        Particles::new(positions, velocities, colours).unwrap()
+    }
+
+    fn speed(v: Vec2) -> f64 {
+        (v.x as f64).hypot(v.y as f64)
+    }
+
+    fn assert_close(actual: f32, expected: f32, relative: f32) {
+        let tolerance = expected.abs() * relative;
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{actual} is not within {relative} (relative) of {expected}"
+        );
+    }
+
+    // --- limit_speed, damping, accelerate ---
+
+    #[test]
+    fn limit_speed_leaves_slow_vectors_unchanged() {
+        assert_eq!(
+            limit_speed(Vec2::new(3.0, -4.0), 200.0),
+            Vec2::new(3.0, -4.0)
+        );
+        assert_eq!(limit_speed(Vec2::ZERO, 200.0), Vec2::ZERO);
+        // Exactly at the cap is not above it.
+        assert_eq!(limit_speed(Vec2::new(3.0, 4.0), 5.0), Vec2::new(3.0, 4.0));
+    }
+
+    #[test]
+    fn limit_speed_scales_fast_vectors_to_the_cap() {
+        let v = limit_speed(Vec2::new(300.0, -400.0), 200.0);
+        assert_close(v.x, 120.0, 1e-6);
+        assert_close(v.y, -160.0, 1e-6);
+        assert!((speed(v) - 200.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn limit_speed_handles_f32_max_components() {
+        let v = limit_speed(Vec2::new(f32::MAX, -f32::MAX), 200.0);
+        assert!(v.is_finite());
+        assert_close(v.x, 141.421_36, 1e-6);
+        assert_close(v.y, -141.421_36, 1e-6);
+
+        let unchanged = limit_speed(Vec2::new(f32::MAX, 0.0), f32::MAX);
+        assert_eq!(unchanged, Vec2::new(f32::MAX, 0.0));
+
+        let diagonal = limit_speed(Vec2::new(f32::MAX, f32::MAX), f32::MAX);
+        assert!(diagonal.is_finite());
+        assert!(speed(diagonal) <= f32::MAX as f64 * (1.0 + 1e-6));
+    }
+
+    #[test]
+    fn limit_speed_with_zero_cap_gives_zero() {
+        assert_eq!(limit_speed(Vec2::new(3.0, -4.0), 0.0), Vec2::ZERO);
+        assert_eq!(limit_speed(Vec2::new(f32::MAX, f32::MAX), 0.0), Vec2::ZERO);
+        assert_eq!(limit_speed(Vec2::ZERO, 0.0), Vec2::ZERO);
+    }
+
+    #[test]
+    fn damping_is_one_without_friction_and_zero_when_the_product_overflows() {
+        assert_eq!(damping(0.0, DT), 1.0);
+        assert_eq!(damping(f32::MAX, 1e30), 0.0);
+        assert_close(damping(2.0, 0.5), (-1.0_f32).exp(), 1e-6);
+    }
+
+    #[test]
+    fn accelerate_keeps_a_zero_force_zero_when_strength_times_dt_overflows() {
+        assert_eq!(accelerate(0.0, 0.0, f32::MAX, 1e30), 0.0);
+        assert_eq!(accelerate(5.0, 0.0, f32::MAX, 1e30), 5.0);
+        assert_eq!(accelerate(0.0, 1.0, f32::MAX, 1e30), f32::MAX);
+        assert_eq!(accelerate(0.0, -1.0, f32::MAX, 1e30), -f32::MAX);
+    }
+
+    // --- construction ---
+
+    #[test]
+    fn new_starts_at_step_zero_and_keeps_its_inputs() {
+        let rules = one_colour(0.5, Params::default());
+        let particles = at_rest(vec![Vec2::new(10.0, 20.0)], vec![0]);
+        let sim = Simulation::new(world(), rules.clone(), particles.clone(), DT).unwrap();
+        assert_eq!(sim.step_count(), 0);
+        assert_eq!(sim.dt(), DT);
+        assert_eq!(sim.world(), &world());
+        assert_eq!(sim.rules(), &rules);
+        assert_eq!(sim.particles(), &particles);
+    }
+
+    #[test]
+    fn construction_wraps_positions_into_the_world() {
+        let particles = at_rest(
+            vec![
+                Vec2::new(150.0, -10.0),
+                Vec2::new(100.0, 100.0),
+                Vec2::new(-1e-9, 5.0),
+            ],
+            vec![0, 0, 0],
+        );
+        let sim =
+            Simulation::new(world(), one_colour(0.0, Params::default()), particles, DT).unwrap();
+        assert_eq!(
+            sim.particles().positions(),
+            &[
+                Vec2::new(50.0, 90.0),
+                Vec2::new(0.0, 0.0),
+                Vec2::new(0.0, 5.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn construction_rejects_bad_timesteps() {
+        for dt in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let result = Simulation::new(
+                world(),
+                one_colour(0.0, Params::default()),
+                Particles::default(),
+                dt,
+            );
+            assert_eq!(result.err(), Some(SimError::InvalidTimestep), "dt = {dt}");
+        }
+    }
+
+    #[test]
+    fn construction_rejects_out_of_range_colours() {
+        let rules = RuleSet::new(2, vec![0.0; 4], Params::default()).unwrap();
+        let particles = at_rest(vec![Vec2::ZERO; 3], vec![0, 1, 2]);
+        let result = Simulation::new(world(), rules.clone(), particles, DT);
+        assert_eq!(result.err(), Some(SimError::ColourOutOfRange));
+
+        let in_range = at_rest(vec![Vec2::ZERO; 2], vec![0, 1]);
+        assert!(Simulation::new(world(), rules, in_range, DT).is_ok());
+    }
+
+    #[test]
+    fn set_rules_rejects_too_few_colours_and_keeps_the_old_rules() {
+        let three = RuleSet::new(3, vec![0.25; 9], Params::default()).unwrap();
+        let particles = at_rest(vec![Vec2::ZERO; 3], vec![0, 1, 2]);
+        let mut sim = Simulation::new(world(), three.clone(), particles, DT).unwrap();
+
+        let two = RuleSet::new(2, vec![0.0; 4], Params::default()).unwrap();
+        assert_eq!(sim.set_rules(two), Err(SimError::ColourOutOfRange));
+        assert_eq!(sim.rules(), &three);
+
+        let four = RuleSet::new(4, vec![-0.5; 16], Params::default()).unwrap();
+        assert_eq!(sim.set_rules(four.clone()), Ok(()));
+        assert_eq!(sim.rules(), &four);
+    }
+
+    #[test]
+    fn set_rules_changes_the_forces_of_the_next_step() {
+        let particles = at_rest(
+            vec![Vec2::new(40.0, 50.0), Vec2::new(42.0, 50.0)],
+            vec![0, 0],
+        );
+        let mut sim =
+            Simulation::new(world(), one_colour(1.0, short_range()), particles, DT).unwrap();
+        sim.set_rules(one_colour(-1.0, short_range())).unwrap();
+        sim.step();
+        // Weight -1 at r_peak repels: the left particle moves left.
+        assert!(sim.particles().velocities()[0].x < 0.0);
+        assert!(sim.particles().velocities()[1].x > 0.0);
+    }
+
+    // --- zero and one particle ---
+
+    #[test]
+    fn zero_particles_step_without_panicking() {
+        let mut sim = Simulation::new(
+            world(),
+            one_colour(0.5, Params::default()),
+            Particles::default(),
+            DT,
+        )
+        .unwrap();
+        for _ in 0..10 {
+            sim.step();
+        }
+        assert_eq!(sim.particles().len(), 0);
+        assert!(sim.particles().is_empty());
+        assert_eq!(sim.step_count(), 10);
+    }
+
+    #[test]
+    fn one_particle_at_rest_stays_put() {
+        let particles = at_rest(vec![Vec2::new(30.0, 40.0)], vec![0]);
+        let mut sim =
+            Simulation::new(world(), one_colour(1.0, Params::default()), particles, DT).unwrap();
+        for _ in 0..10 {
+            sim.step();
+        }
+        assert_eq!(sim.particles().positions(), &[Vec2::new(30.0, 40.0)]);
+        assert_eq!(sim.particles().velocities(), &[Vec2::ZERO]);
+        assert_eq!(sim.step_count(), 10);
+    }
+
+    #[test]
+    fn one_moving_particle_damps_and_drifts() {
+        let start = Vec2::new(30.0, 40.0);
+        let v0 = Vec2::new(30.0, -40.0);
+        let friction = 2.0_f32;
+        let particles = Particles::new(vec![start], vec![v0], vec![0]).unwrap();
+        let mut sim =
+            Simulation::new(world(), one_colour(1.0, Params::default()), particles, DT).unwrap();
+        sim.step();
+
+        let damp = (-friction * DT).exp();
+        let v = sim.particles().velocities()[0];
+        assert_close(v.x, v0.x * damp, 1e-6);
+        assert_close(v.y, v0.y * damp, 1e-6);
+        assert!(v.x < v0.x && v.y > v0.y, "friction must slow the particle");
+
+        let p = sim.particles().positions()[0];
+        assert_close(p.x, start.x + v0.x * damp * DT, 1e-6);
+        assert_close(p.y, start.y + v0.y * damp * DT, 1e-6);
+    }
+
+    #[test]
+    fn one_fast_particle_is_capped_at_max_speed() {
+        let particles =
+            Particles::new(vec![Vec2::ZERO], vec![Vec2::new(3000.0, 4000.0)], vec![0]).unwrap();
+        let mut sim =
+            Simulation::new(world(), one_colour(0.0, frictionless()), particles, DT).unwrap();
+        sim.step();
+        let v = sim.particles().velocities()[0];
+        assert_close(v.x, 120.0, 1e-6);
+        assert_close(v.y, 160.0, 1e-6);
+    }
+
+    // --- wrapping ---
+
+    #[test]
+    fn particle_moves_across_edge() {
+        // Speed 4 for dt 0.5 with no friction is a displacement of exactly 2.
+        let particles = Particles::new(
+            vec![Vec2::new(99.0, 50.0)],
+            vec![Vec2::new(4.0, 0.0)],
+            vec![0],
+        )
+        .unwrap();
+        let mut sim =
+            Simulation::new(world(), one_colour(0.0, frictionless()), particles, 0.5).unwrap();
+        sim.step();
+        assert_eq!(sim.particles().positions(), &[Vec2::new(1.0, 50.0)]);
+        assert_eq!(sim.particles().velocities(), &[Vec2::new(4.0, 0.0)]);
+    }
+
+    #[test]
+    fn particle_moves_across_the_left_and_bottom_edges() {
+        let particles = Particles::new(
+            vec![Vec2::new(1.0, 0.5)],
+            vec![Vec2::new(-4.0, -3.0)],
+            vec![0],
+        )
+        .unwrap();
+        let mut sim =
+            Simulation::new(world(), one_colour(0.0, frictionless()), particles, 0.5).unwrap();
+        sim.step();
+        assert_eq!(sim.particles().positions(), &[Vec2::new(99.0, 99.0)]);
+    }
+
+    #[test]
+    fn particles_interact_across_edge() {
+        // 2 apart through the seam, which is exactly r_peak, so the force is the full weight.
+        let particles = at_rest(
+            vec![Vec2::new(1.0, 50.0), Vec2::new(99.0, 50.0)],
+            vec![0, 0],
+        );
+        let mut sim =
+            Simulation::new(world(), one_colour(1.0, short_range()), particles, DT).unwrap();
+        sim.step();
+
+        let v = sim.particles().velocities();
+        // Force 1, strength 100, no friction: each gains 100 * dt toward the other.
+        assert_close(v[0].x, -100.0 * DT, 1e-6);
+        assert_close(v[1].x, 100.0 * DT, 1e-6);
+        assert_eq!(v[0].y, 0.0);
+        assert_eq!(v[1].y, 0.0);
+
+        // They moved toward the seam, not toward the middle of the world.
+        let p = sim.particles().positions();
+        assert!(p[0].x < 1.0 && p[0].x > 0.9, "x = {}", p[0].x);
+        assert!(p[1].x > 99.0 && p[1].x < 99.1, "x = {}", p[1].x);
+    }
+
+    #[test]
+    fn particles_repel_across_edge_inside_r_repel() {
+        // Default radii: 2 apart is deep inside r_repel, so even a full positive weight repels.
+        let particles = at_rest(
+            vec![Vec2::new(1.0, 50.0), Vec2::new(99.0, 50.0)],
+            vec![0, 0],
+        );
+        let mut sim =
+            Simulation::new(world(), one_colour(1.0, frictionless()), particles, DT).unwrap();
+        sim.step();
+        let v = sim.particles().velocities();
+        let expected = (1.0 - 2.0 / 25.0) * 100.0 * DT;
+        assert_close(v[0].x, expected, 1e-5);
+        assert_close(v[1].x, -expected, 1e-5);
+    }
+
+    // --- force accumulation ---
+
+    #[test]
+    fn particles_beyond_r_attract_do_not_interact() {
+        let particles = at_rest(
+            vec![Vec2::new(10.0, 50.0), Vec2::new(30.0, 50.0)],
+            vec![0, 0],
+        );
+        let mut sim =
+            Simulation::new(world(), one_colour(1.0, short_range()), particles, DT).unwrap();
+        sim.step();
+        assert_eq!(sim.particles().velocities(), &[Vec2::ZERO, Vec2::ZERO]);
+        assert_eq!(
+            sim.particles().positions(),
+            &[Vec2::new(10.0, 50.0), Vec2::new(30.0, 50.0)]
+        );
+    }
+
+    #[test]
+    fn symmetric_pair_gets_exactly_opposite_velocities() {
+        // Both forces come from the old positions. Updating particle 0 before computing
+        // particle 1 would break this exact symmetry.
+        let particles = at_rest(
+            vec![Vec2::new(40.0, 47.0), Vec2::new(43.0, 51.0)],
+            vec![0, 0],
+        );
+        let mut sim =
+            Simulation::new(world(), one_colour(0.7, short_range()), particles, DT).unwrap();
+        for _ in 0..20 {
+            sim.step();
+            let v = sim.particles().velocities();
+            assert_eq!(v[0].x, -v[1].x);
+            assert_eq!(v[0].y, -v[1].y);
+            assert!(v[0].x != 0.0 && v[0].y != 0.0);
+        }
+    }
+
+    #[test]
+    fn weight_is_the_force_on_the_subject_from_the_other() {
+        // weight(0, 1) = 1: colour 0 is attracted to colour 1.
+        // weight(1, 0) = -1: colour 1 is repelled by colour 0. So both move in +x: a chase.
+        let rules = RuleSet::new(2, vec![0.0, 1.0, -1.0, 0.0], short_range()).unwrap();
+        let particles = at_rest(
+            vec![Vec2::new(40.0, 50.0), Vec2::new(42.0, 50.0)],
+            vec![0, 1],
+        );
+        let mut sim = Simulation::new(world(), rules, particles, DT).unwrap();
+        sim.step();
+        let v = sim.particles().velocities();
+        assert_close(v[0].x, 100.0 * DT, 1e-6);
+        assert_close(v[1].x, 100.0 * DT, 1e-6);
+    }
+
+    #[test]
+    fn coincident_pair_exerts_no_force() {
+        let particles = at_rest(vec![Vec2::new(40.0, 50.0); 2], vec![0, 0]);
+        let mut sim =
+            Simulation::new(world(), one_colour(1.0, Params::default()), particles, DT).unwrap();
+        sim.step();
+        assert_eq!(sim.particles().velocities(), &[Vec2::ZERO, Vec2::ZERO]);
+    }
+
+    #[test]
+    fn forces_from_several_neighbours_add_up() {
+        // The middle particle has equal neighbours on both sides, so it feels nothing. Each
+        // outer particle is pulled inward twice: by the middle one at distance 2 (r_peak) and
+        // by the far one at distance 4 (on the falling segment).
+        let particles = at_rest(
+            vec![
+                Vec2::new(48.0, 50.0),
+                Vec2::new(50.0, 50.0),
+                Vec2::new(52.0, 50.0),
+            ],
+            vec![0, 0, 0],
+        );
+        let mut sim =
+            Simulation::new(world(), one_colour(1.0, short_range()), particles, DT).unwrap();
+        sim.step();
+        let v = sim.particles().velocities();
+        // Force from the neighbour at 2 is 1; from the one at 4 it is (10 - 4) / (10 - 2).
+        let expected = (1.0 + 0.75) * 100.0 * DT;
+        assert_close(v[0].x, expected, 1e-6);
+        assert_eq!(v[1], Vec2::ZERO);
+        assert_close(v[2].x, -expected, 1e-6);
+    }
+
+    #[test]
+    fn step_count_counts_steps() {
+        let mut sim = Simulation::new(
+            world(),
+            one_colour(0.0, Params::default()),
+            at_rest(vec![Vec2::ZERO], vec![0]),
+            DT,
+        )
+        .unwrap();
+        assert_eq!(sim.step_count(), 0);
+        sim.step();
+        assert_eq!(sim.step_count(), 1);
+        for _ in 0..41 {
+            sim.step();
+        }
+        assert_eq!(sim.step_count(), 42);
+    }
+}

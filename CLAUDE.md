@@ -1,0 +1,129 @@
+# gameofme
+
+A particle-life sandbox in Rust, and a practice ground for agentic software development.
+The project has three goals, and work should serve at least one of them:
+
+1. **Particle automata.** Build a particle-life simulation modelled on
+   [abiogenesis](https://github.com/DylanRJohnston/abiogenesis), grow a library of behavioural
+   rule sets, then make rules dynamic and adaptive, and eventually evolved.
+2. **Agentic automation.** Learn to split work across agents with distinct roles.
+3. **Agentic harnesses.** Learn how the scaffolding around agents (instructions, hooks, skills,
+   shared logs, verification loops) shapes what they can build.
+
+Goals 2 and 3 mean the user is here to learn, not only to ship. When you use an agentic
+technique (a subagent, a hook, a workflow, a claim), say in one or two sentences what it is and
+why it fits, so the session doubles as a lesson.
+
+## Current state
+
+Milestones 1 and 2 are done: the simulation core is tested, and the app draws it. A person
+confirmed the picture and the controls at the window on 2026-12-10; agents still cannot see
+the window, so any later change to what is drawn needs a person to look again. Milestone 3
+(spatial hash) is next. Update this section as milestones land.
+
+- `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
+  `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour
+  search is all-pairs behind the `NeighbourSearch` trait. It has its own `Vec2` and its own
+  seeded `Rng`; do not add `glam` or `rand` to it.
+- `crates/app` (`gameofme`): the Bevy 0.20 front end. It owns a `Simulation` in the `SimState`
+  resource, steps it in `FixedUpdate` at 60 Hz (at most 2 steps per frame), and redraws one
+  mesh from the core's arrays each frame. Modules: `simulation`, `render`, `camera`, `hud`.
+  It contains no simulation logic: its only writes to the core are `step()` and replacing the
+  whole simulation on restart. Default setup is 1,000 particles, 6 colours, a 1600x900 world;
+  the all-pairs search does not sustain 2,000 at 60 steps per second.
+- `.claude/agents/`: the project's agent definitions, listed under "Working with agents".
+- `.claude/skills/run-app/`: a skill describing how to launch the app, for people and agents.
+- `docs/design/`: one design per milestone, written by the architect. The implementer builds
+  from it and the verifier checks against it.
+
+`BACKLOG.md` lists the milestones in order with their status. Check it to see what is next, and
+update the status there when a milestone starts or finishes.
+
+The local branch is `master`. There is no remote.
+
+## Simulation model
+
+The reference model, from abiogenesis (dual MIT/Apache-2.0, Bevy 0.16, nightly Rust):
+
+- Particles have a position, a velocity and a colour (species). There are 6 colours by default.
+- An interaction matrix holds one weight in [-1, 1] per ordered colour pair. `weight(subject,
+  other)` is the force on a particle of colour `subject` from a neighbour of colour `other`;
+  positive attracts. The matrix is asymmetric, which is what produces chasing and other
+  lifelike motion.
+- Force between two particles is piecewise linear in distance `d`:
+  - `d <= r_repel`: repulsion from -1 up to 0, independent of the weight
+  - `r_repel < d <= r_peak`: rises from 0 to the weight
+  - `r_peak < d <= r_attract`: falls from the weight back to 0
+  - beyond `r_attract`: no interaction
+- Reference defaults: `r_attract` 75, `r_peak` 50, `r_repel` 25, force strength 100, friction 2.0,
+  speed capped at 200.
+- Each step: `v += F * dt`, then `v *= exp(-friction * dt)`, clamp speed, move, wrap toroidally.
+- Neighbour lookup uses a spatial hash grid rebuilt every step, with wrapped cell coordinates.
+
+Read the reference for ideas and write our own code. Do not copy its source, assets or presets.
+
+## Architecture rules
+
+These exist so agents can check their own work without a human watching a window.
+
+- **Keep the simulation core separate from rendering.** `crates/sim` is a plain library with no
+  engine, window or GPU dependency. `crates/app` is a thin Bevy layer over it for rendering and UI.
+- **The core is deterministic.** Given the same seed, rule set and step count it produces the
+  same state. Use a seeded RNG passed in explicitly and a fixed timestep; never read wall-clock
+  time or a global RNG inside the core.
+- **Rules are data, not code.** A rule set (matrix plus parameters) is a serialisable value that
+  loads from a file. The rule library is a directory of such files. Adaptive and evolved rules
+  are built by transforming these values.
+- **Behaviour is measured, not eyeballed.** Provide a headless runner that steps a rule set and
+  reports numeric metrics (for example cluster count, mean speed, kinetic energy). Those metrics
+  are how tests assert on behaviour and how evolution will score fitness later.
+- Use stable Rust. The reference needs nightly; we avoid that.
+
+Bevy changes its API between releases. Check signatures against the version in `Cargo.lock`
+(docs.rs or the source under `~/.cargo/registry`) instead of relying on memory.
+
+## Commands
+
+```bash
+cargo run -p gameofme                       # open the app window, seed 1
+cargo run -p gameofme -- 42                 # a specific seed
+cargo test                                  # whole workspace
+cargo test -p gameofme-sim                  # core only; fast, does not build Bevy
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+In the app: left-drag pans, scroll zooms, `F` resets the view, `R` restarts with the next seed.
+The window title shows the seed, particle count, fps and steps per second.
+
+The first build compiles Bevy and takes several minutes; later builds are incremental.
+Before reporting work as done, run the tests and clippy and state the actual result.
+Add the headless-runner command here when it exists.
+
+## Working with agents
+
+The shared harness log (`harness_*` MCP tools) is in use on this repository; the user's global
+instructions describe when to log, claim and hand off. Use one task id per piece of work, named
+like a branch (`sim-core`, `rule-library`).
+
+The main session is the orchestrator: it breaks a goal into tasks, delegates them to the agents
+below, and integrates the results. It should not write large changes itself.
+
+| Agent | Does | Limits |
+|---|---|---|
+| `researcher` | Answers a factual question from code, docs, the web or the reference | Cannot edit files |
+| `architect` | Designs a change and lists the implementation tasks | Cannot edit files |
+| `implementer` | Writes code and tests for one scoped task | Stays inside the task |
+| `verifier` | Runs tests and the headless runner, tries to break the change | Adds tests only; does not fix |
+| `reviewer` | Reads the diff cold for bugs and broken project rules | Cannot edit files |
+| `rule-designer` | Authors and tunes rule sets against the metrics | Rule files only |
+
+"Cannot edit files" is enforced by the agent's tool list. The other limits are instructions in
+its prompt, so check that they were followed. No agent may spawn further agents.
+
+The usual order for a feature is researcher (if a fact is missing), architect, implementer,
+verifier, reviewer. Keep author and checker separate: give the verifier and reviewer the task
+and the diff, not the implementer's explanation. Give every delegated agent the goal, the files
+to read, the scope and what "done" means, since the brief is all it knows.
+
+When a new agent, hook, skill or workflow is added to the project, record it here in one line.

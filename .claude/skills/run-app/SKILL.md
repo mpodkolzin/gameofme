@@ -1,0 +1,60 @@
+---
+name: run-app
+description: Launch the gameofme Bevy app to watch the particle simulation, or to smoke-test that it starts and runs without panicking. Use when asked to run, start, launch or show the app, or to confirm a change works in the real window rather than only in tests.
+---
+
+# Running the gameofme app
+
+The app is the `gameofme` binary in `crates/app`. It opens a window and draws the simulation
+core's particles.
+
+## For a person
+
+```bash
+cargo run -p gameofme            # seed 1
+cargo run -p gameofme -- 42      # a specific seed
+```
+
+The first build compiles Bevy and takes several minutes. The window title shows the seed, the
+particle count, frames per second and simulation steps per second.
+
+| Input | Effect |
+|---|---|
+| Left-drag | Pan |
+| Scroll | Zoom |
+| `F` | Reset the view |
+| `R` | Restart with the next seed |
+
+When reporting something you saw, give the seed from the title so it can be reproduced.
+
+## For an agent
+
+You cannot see the window. What you can establish is that the app starts, stays alive and logs
+no errors.
+
+Shell state does not carry between tool calls and a foreground `sleep` is blocked, so the
+launch, the wait and the kill must be one script, and that script must itself be run in the
+background. Write it to the session scratchpad, not the repository:
+
+```bash
+#!/bin/sh
+# smoke.sh <repo> <log> [seed]
+cd "$1" || exit 2
+cargo build -p gameofme || exit 2
+./target/debug/gameofme $3 > "$2" 2>&1 &
+APP=$!
+sleep 15
+if kill -0 $APP 2>/dev/null; then echo "alive after 15s"; else echo "DIED EARLY"; fi
+kill $APP; wait $APP; echo "exit status $?"
+echo "suspicious lines: $(grep -ciE 'panic|error|warn' "$2")"
+```
+
+Expected output: `alive after 15s`, `exit status 143` (the status of a process ended by this
+script's own `kill`), and `suspicious lines: 0`. A healthy log holds a few Bevy INFO lines
+ending with `Creating new window gameofme`. The window title is not logged, so this run says
+nothing about the seed, the frame rate or the step rate.
+
+A clean run shows the app did not crash. It does not show that the picture is right. When a
+change affects what is drawn or how input feels, say that a person must look, and tell them
+exactly what to look for. The human checklist for the rendering milestone is in
+`docs/design/02-rendering.md`, section 3.2.

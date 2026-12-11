@@ -1,0 +1,185 @@
+# Milestone backlog
+
+Each milestone advances the simulation and introduces one agentic technique and one harness
+feature, so the three project goals move together. Milestones are in dependency order. Work on
+one at a time; the architect breaks the current one into tasks when it starts.
+
+Status values: `done`, `in progress`, `next`, `planned`. Later milestones are deliberately
+loose and get refined when they come up.
+
+| # | Milestone | Status |
+|---|---|---|
+| 0 | Scaffold | done |
+| 1 | Simulation core | done |
+| 2 | Rendering | done |
+| 3 | Spatial hash | next |
+| 4 | Rule files, headless runner and metrics | planned |
+| 5 | Rule library | planned |
+| 6 | Interactive controls | planned |
+| 7 | Dynamic rules | planned |
+| 8 | Adaptive rules | planned |
+| 9 | Evolution | planned |
+
+## 0. Scaffold (done)
+
+Workspace with `crates/sim` and `crates/app` on Bevy 0.20, `CLAUDE.md`, six agent definitions.
+
+## 1. Simulation core (done)
+
+Design, working answers and post-verification amendments: `docs/design/01-sim-core.md`.
+
+Particles, a rule set (interaction matrix plus parameters), the piecewise-linear force, a
+toroidal world, seeded spawning and a fixed-timestep `step`, all in `crates/sim`. Neighbour
+search is the naive all-pairs loop; correctness comes before speed.
+
+- **Done when:** two runs with the same seed, rule set and step count give identical state;
+  tests cover the force at each radius boundary, wrapping across an edge, and zero and one
+  particle; no NaN with extreme parameters.
+- **Agentic technique:** the full pipeline for the first time: architect, implementer,
+  verifier, reviewer, with the main session orchestrating.
+- **Harness feature:** shared log and path claims across those agents; read the log afterwards
+  to see what each one recorded.
+
+## 2. Rendering (done)
+
+Design: `docs/design/02-rendering.md`. Closed on 2026-12-10: a person ran the 12-item window
+checklist (design section 3.2) and confirmed every item, and the reviewer found nothing
+blocking.
+
+Left from the review, none of it urgent; pick up when the app is next touched (milestone 6):
+
+- Zooming and dragging in the same frame pans by the pre-zoom scale for that one frame,
+  because Bevy recomputes the projection area in `PostUpdate`. It does not accumulate.
+- `main.rs` wiring has no automated test: passing the wrong seed or dropping a plugin would
+  pass the suite. Extracting `fn build_app(seed) -> App` would make it testable.
+- The pan-under-zoom test sets the projection area by hand, so only the window proves that
+  Bevy fills it in before the camera system reads it.
+
+Draw the core's particles in the Bevy app, coloured by species, stepping at a fixed rate
+independent of frame rate. Pan and zoom.
+
+Moved ahead of the spatial hash so there is something to look at early; watching it move is
+also the best check that the force model behaves as intended.
+
+- **Done when:** the app runs a built-in rule set at a steady frame rate with about a thousand
+  particles (the all-pairs search limits the count until milestone 3), and a person confirms
+  it looks right.
+- **Agentic technique:** human-in-the-loop verification. Agents cannot see the window, so the
+  verifier must state exactly what a person should look for.
+- **Harness feature:** a project skill that launches the app, so "run it" is one command for
+  people and agents.
+
+## 3. Spatial hash
+
+Replace all-pairs neighbour search with a wrapped spatial hash grid. Keep the naive version as
+a test oracle.
+
+- **Done when:** the grid and the naive search give the same state for the same inputs over
+  many seeds; a benchmark shows the step time at 1k, 5k and 20k particles.
+- **Carried over from the milestone 1 review**, for the architect:
+  - The step asserts (debug builds) that candidates arrive in strictly ascending index order.
+    A wrapped grid with fewer than 3 cells on an axis visits a neighbour more than once, which
+    happens whenever `r_attract` exceeds a third of the world.
+  - `prepare` cannot fail but receives radii of 0, `f32::MAX`, larger than the world, or tiny
+    in a huge world. The grid must cap its cell count and degrade to all-pairs behaviour.
+  - Make the cell size slightly larger than `r_attract`. With an exact fit, rounding in the
+    cell index can file a particle one cell away from a true neighbour's reach. This is
+    reasoned from the arithmetic, not reproduced.
+  - `for_each_candidate` takes `&self`, so the grid has no scratch buffer for sorting.
+    Merging per-cell lists that are each filled in ascending order needs none.
+  - Add a test that changing `r_attract` through `set_rules` reaches `prepare`.
+  - If the benchmark shows the bounds check in `RuleSet::weight`, fetch the matrix row once
+    per particle through a crate-private accessor; keep the public method checked.
+- **Agentic technique:** differential testing as verification. The verifier checks a new
+  implementation against a trusted slow one instead of reasoning about it.
+- **Harness feature:** hooks. Run `cargo fmt` and clippy automatically after edits, so agents
+  cannot forget.
+
+## 4. Rule files, headless runner and metrics
+
+A file format for rule sets, a loader, and a command-line runner that steps a rule file for N
+steps over several seeds and prints metrics as JSON. First metrics: mean speed, kinetic
+energy, cluster count, cluster size distribution.
+
+- **Done when:** one command takes a rule file and prints reproducible metrics; the app loads
+  the same files.
+- **Carried over from the milestone 1 review**, for the architect:
+  - `SimError` variants carry no detail, so a loader cannot say which value was bad.
+  - Spawning and `RuleSet::random` share one RNG stream in the examples, so the random rule
+    set for a seed changes with the particle count. Draw rules first or use separate seeds.
+  - `spawn_uniform` panics or aborts on an absurd particle count; use `try_reserve_exact`
+    before the count comes from a command line.
+  - `World::new` and `dt` accept subnormal values that `Params` now rejects.
+  - Determinism is guaranteed for one build on one machine only (`exp` in `damping`). Decide
+    whether saved results must reproduce across machines; if so switch that call to `libm`.
+- **Agentic technique:** building tools for agents. The runner is the feedback loop that lets
+  an agent judge behaviour without a person.
+- **Harness feature:** permissions. Allow-list the runner and the cargo commands so agents
+  work without prompts.
+
+## 5. Rule library
+
+A collection of original rule sets, each with a short description of the behaviour it produces
+and the metrics that characterise it.
+
+- **Done when:** at least eight rule sets with distinct, documented behaviour, each stable
+  across seeds.
+- **Agentic technique:** parallel fan-out. Several `rule-designer` agents each pursue a
+  different target behaviour at once.
+- **Harness feature:** worktrees, so parallel agents do not edit the same checkout.
+
+## 6. Interactive controls
+
+Edit the matrix and parameters live in the app, randomise, switch between library rule sets,
+and save the current rule set to a file.
+
+- **Done when:** a rule set tuned by hand in the app can be saved and then scored by the
+  headless runner.
+- **Agentic technique:** an orchestrator that cannot edit, launched with
+  `claude --agent orchestrator`, to compare enforced delegation with guided delegation.
+- **Harness feature:** agent definitions as the main session, and scoped tool lists.
+
+## 7. Dynamic rules
+
+Rules that change during a run instead of staying fixed: for example weights that vary with
+time, with local density, or with per-particle state such as energy or age. The design is open
+and starts with a research and architecture pass.
+
+- **Done when:** at least one dynamic mechanism is expressible in a rule file, is still
+  deterministic, and produces behaviour no static rule set in the library shows.
+- **Agentic technique:** research before design. Several researchers survey prior work in
+  parallel and the architect weighs their reports.
+- **Harness feature:** to be chosen when the milestone starts.
+
+## 8. Adaptive rules
+
+Close the loop inside a run: the simulation measures itself and adjusts its own rules toward a
+target, such as holding cluster count in a range.
+
+- **Done when:** a run started from a poor rule set reaches and holds a stated metric target.
+- **Agentic technique:** evaluator and optimiser. One agent proposes a controller, another
+  scores it, and they repeat.
+- **Harness feature:** to be chosen when the milestone starts.
+
+## 9. Evolution
+
+A population of rule sets, mutated and recombined, scored by the headless runner and selected
+over generations. Decide between a fixed fitness function and novelty search.
+
+- **Done when:** an unattended run of many generations yields rule sets that score better than
+  the hand-made library on the chosen measure, and the best ones are saved to it.
+- **Agentic technique:** long-running unattended work, and the comparison between evolution
+  driven by plain code and evolution with an agent in the loop proposing mutations.
+- **Harness feature:** scripted workflows and scheduled runs.
+
+## Open decisions
+
+Defaults were set so work could continue. None has been confirmed by the user.
+
+- **Reproducibility.** Runs are identical on one build and machine only, not across machines.
+- **Matrix orientation.** `weight(subject, other)` is our own convention, not checked against
+  the reference project, so its matrices may read transposed.
+- **Spawn colours.** Random per particle, so counts per colour vary slightly by seed.
+- **Overlapping particles.** Two at exactly the same point exert no force on each other.
+- **Rendering defaults.** No pause key yet, and dots at an edge are not repeated on the
+  opposite side.
