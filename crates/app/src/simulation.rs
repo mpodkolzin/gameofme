@@ -321,4 +321,31 @@ mod tests {
             "the restarted simulation keeps running"
         );
     }
+
+    #[test]
+    fn default_simulation_matches_an_all_pairs_twin() {
+        use gameofme_sim::{AllPairs, SpatialGrid};
+
+        // The app's simulation uses the spatial grid. Its state after every step is the same
+        // as an all-pairs simulation's, so the picture for a seed is unchanged by the grid.
+        // The annotations fail to compile if either side stops being what it claims.
+        let mut sim: Simulation<SpatialGrid> = build_simulation(&SimConfig::default(), 1).unwrap();
+        let mut twin: Simulation<AllPairs> = Simulation::with_search(
+            *sim.world(),
+            sim.rules().clone(),
+            sim.particles().clone(),
+            sim.dt(),
+            AllPairs::default(),
+        )
+        .unwrap();
+        assert_eq!(sim.particles().len(), 1000);
+        let start = sim.particles().clone();
+        for step in 1..=120 {
+            sim.step();
+            twin.step();
+            assert_eq!(sim.particles(), twin.particles(), "step {step}");
+        }
+        assert_eq!(sim.step_count(), 120);
+        assert_ne!(sim.particles(), &start, "the simulation did not move");
+    }
 }

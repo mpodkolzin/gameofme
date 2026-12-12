@@ -13,6 +13,12 @@ use crate::{Vec2, World};
 /// - visit each `j` at most once, and it may visit extra `j` that are further away;
 /// - visit in **strictly ascending `j`**.
 ///
+/// The "every near neighbour" guarantee assumes that every position is inside the world,
+/// `[0, width) x [0, height)`; for positions outside it only the other two rules hold.
+///
+/// `i` must be below the number of positions given to `prepare`. Passing a larger `i` is a
+/// caller error: an implementation may panic or visit arbitrary candidates.
+///
 /// The step applies the exact distance test and the force itself, so every implementation
 /// shares the per-pair arithmetic. The ascending-order rule is what makes the force sums
 /// bit-identical between implementations: float addition is not associative, so two searches

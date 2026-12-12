@@ -16,21 +16,27 @@ why it fits, so the session doubles as a lesson.
 
 ## Current state
 
-Milestones 1 and 2 are done: the simulation core is tested, and the app draws it. A person
-confirmed the picture and the controls at the window on 2026-12-10; agents still cannot see
-the window, so any later change to what is drawn needs a person to look again. Milestone 3
-(spatial hash) is next. Update this section as milestones land.
+Milestones 1 to 3 are done: the simulation core is tested, the app draws it, and neighbour
+search uses a spatial grid. A person confirmed the picture and the controls at the window on
+2026-12-10, before the grid; the grid is tested to give the same states, but nobody has looked
+at the window since. Agents cannot see the window, so any change to what is drawn needs a
+person to look again. Milestone 4 (rule files, headless runner and metrics) is next. Update
+this section as milestones land.
 
 - `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
   `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour
-  search is all-pairs behind the `NeighbourSearch` trait. It has its own `Vec2` and its own
+  search sits behind the `NeighbourSearch` trait: `SpatialGrid` (a wrapped grid, the default)
+  and `AllPairs` (the slow oracle, reached with `Simulation::with_search`). The two give
+  bit-identical state, and tests compare them. It has its own `Vec2` and its own
   seeded `Rng`; do not add `glam` or `rand` to it.
 - `crates/app` (`gameofme`): the Bevy 0.20 front end. It owns a `Simulation` in the `SimState`
   resource, steps it in `FixedUpdate` at 60 Hz (at most 2 steps per frame), and redraws one
   mesh from the core's arrays each frame. Modules: `simulation`, `render`, `camera`, `hud`.
   It contains no simulation logic: its only writes to the core are `step()` and replacing the
-  whole simulation on restart. Default setup is 1,000 particles, 6 colours, a 1600x900 world;
-  the all-pairs search does not sustain 2,000 at 60 steps per second.
+  whole simulation on restart. Default setup is 1,000 particles, 6 colours, a 1600x900 world.
+  Measured grid step in that world: 1.1 ms at 1,000 particles, 4.7 ms at 2,000 and 35 ms at
+  5,000 (a 60 Hz step has 16.7 ms), so the count could rise to about 2,000 to 3,000; raising
+  it changes the picture and needs a person at the window.
 - `.claude/agents/`: the project's agent definitions, listed under "Working with agents".
 - `.claude/skills/run-app/`: a skill describing how to launch the app, for people and agents.
 - `docs/design/`: one design per milestone, written by the architect. The implementer builds
@@ -91,6 +97,7 @@ cargo test                                  # whole workspace
 cargo test -p gameofme-sim                  # core only; fast, does not build Bevy
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+cargo bench -p gameofme-sim --bench step    # step time, grid against all-pairs; about 35 s
 ```
 
 In the app: left-drag pans, scroll zooms, `F` resets the view, `R` restarts with the next seed.
@@ -127,3 +134,9 @@ and the diff, not the implementer's explanation. Give every delegated agent the 
 to read, the scope and what "done" means, since the brief is all it knows.
 
 When a new agent, hook, skill or workflow is added to the project, record it here in one line.
+
+- Hook `.claude/hooks/fmt-on-edit.sh` (PostToolUse on Edit and Write): runs `cargo fmt --all`
+  after any `.rs` file is edited. Never blocks.
+- Hook `.claude/hooks/clippy-on-stop.sh` (Stop and SubagentStop): when a `.rs` file has
+  uncommitted changes, runs clippy with `-D warnings` and sends failures back to the agent
+  once. It also fires for read-only agents, which can only report what it says.

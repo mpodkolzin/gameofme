@@ -12,8 +12,8 @@ loose and get refined when they come up.
 | 0 | Scaffold | done |
 | 1 | Simulation core | done |
 | 2 | Rendering | done |
-| 3 | Spatial hash | next |
-| 4 | Rule files, headless runner and metrics | planned |
+| 3 | Spatial hash | done |
+| 4 | Rule files, headless runner and metrics | next |
 | 5 | Rule library | planned |
 | 6 | Interactive controls | planned |
 | 7 | Dynamic rules | planned |
@@ -69,7 +69,36 @@ also the best check that the force model behaves as intended.
 - **Harness feature:** a project skill that launches the app, so "run it" is one command for
   people and agents.
 
-## 3. Spatial hash
+## 3. Spatial hash (done)
+
+Design, measured benchmark and verification results: `docs/design/03-spatial-hash.md`. Closed
+on 2026-12-10: the verifier found no bug (33 of 36 mutations killed, the rest explained) and
+the reviewer found nothing blocking. Step time with the grid: 1.1 ms at 1k, 5.5 ms at 5k and
+22 ms at 20k particles at the app's density, against 4.3 ms, 120 ms and 2.1 s for all-pairs.
+
+Outcome of the carried-over bullets below: an axis with fewer than 3 cells collapses to 1, so
+no neighbour is visited twice; unusable radii and tiny counts fall back to an all-pairs loop,
+with the cell count capped; cells are 0.1% wider than `r_attract` (the exact-fit failure was
+never reproduced, even with the margin removed); the traversal merges ascending per-cell
+lists with no scratch buffer; `set_rules_radius_reaches_prepare` exists; the matrix row is
+fetched once per particle, which measured 8.5% to 10% faster.
+
+Left over, none of it urgent:
+
+- No test distinguishes `f64` from `f32` cell-index arithmetic; `f64` is a reasoned choice.
+- Tests and the benchmark read the layout from a second grid prepared with the same inputs,
+  because `Simulation` has no accessor for its search. Sound while the layout depends only on
+  world size, count and radius; add `Simulation::search()` if the layout ever becomes stateful.
+- `huge_world_matches_all_pairs` proves the cell-count cap only; at that scale `f32` cannot
+  put interacting particles in different cells.
+- The benchmark's grid median covers more steps than its all-pairs median (300 against 60 at
+  1k), so the speed-up column compares slightly different clustering states.
+- A squared-distance pre-check before the step's square root would speed up both searches and
+  keep exactness; about 60% of grid candidates are out of range.
+- The app still runs 1,000 particles. The grid sustains roughly 2,000 to 3,000 in the
+  1600x900 world; raising the default changes the picture and needs a person at the window.
+- Nobody has looked at the window since the grid became the default. The twin test says the
+  states are identical; a glance at the step rate in the title bar would confirm the rest.
 
 Replace all-pairs neighbour search with a wrapped spatial hash grid. Keep the naive version as
 a test oracle.

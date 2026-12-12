@@ -36,6 +36,7 @@
 //! ```
 
 mod error;
+mod grid;
 mod neighbours;
 mod particles;
 mod rng;
@@ -45,6 +46,7 @@ mod vec2;
 mod world;
 
 pub use error::SimError;
+pub use grid::SpatialGrid;
 pub use neighbours::{AllPairs, NeighbourSearch};
 pub use particles::Particles;
 pub use rng::Rng;

@@ -8,7 +8,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gameofme_sim::{
-    AllPairs, NeighbourSearch, Params, Particles, Rng, RuleSet, Simulation, Vec2, World,
+    AllPairs, NeighbourSearch, Params, Particles, Rng, RuleSet, Simulation, SpatialGrid, Vec2,
+    World,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -427,7 +428,14 @@ fn reversed_order_search_differs_or_contract_test() {
         search.extra.clone(),
         search.skipped.clone(),
     );
-    let mut reference = Simulation::new(world, rules.clone(), particles.clone(), DT).unwrap();
+    let mut reference = Simulation::with_search(
+        world,
+        rules.clone(),
+        particles.clone(),
+        DT,
+        AllPairs::default(),
+    )
+    .unwrap();
     let mut padded = Simulation::with_search(world, rules, particles, DT, search).unwrap();
 
     for _ in 0..100 {
@@ -470,7 +478,14 @@ fn search_that_also_offers_the_particle_itself_matches_all_pairs() {
     let mut rng = Rng::new(8);
     let particles = Particles::spawn_uniform(&world, 100, 6, &mut rng).unwrap();
     let rules = RuleSet::random(6, Params::default(), &mut rng).unwrap();
-    let mut reference = Simulation::new(world, rules.clone(), particles.clone(), DT).unwrap();
+    let mut reference = Simulation::with_search(
+        world,
+        rules.clone(),
+        particles.clone(),
+        DT,
+        AllPairs::default(),
+    )
+    .unwrap();
     let mut everyone =
         Simulation::with_search(world, rules, particles, DT, Everyone::default()).unwrap();
     for _ in 0..50 {
@@ -478,4 +493,114 @@ fn search_that_also_offers_the_particle_itself_matches_all_pairs() {
         everyone.step();
     }
     assert_same_state(&reference, &everyone);
+}
+
+// --- a radius changed through `set_rules` reaches the search ---
+
+/// The same matrix with a different interaction radius, the inner radii scaled to match.
+fn with_radius(rules: &RuleSet, radius: f32) -> RuleSet {
+    let params = Params {
+        r_repel: radius / 3.0,
+        r_peak: radius / 3.0 * 2.0,
+        r_attract: radius,
+        ..*rules.params()
+    };
+    RuleSet::new(rules.colours(), rules.matrix().to_vec(), params).unwrap()
+}
+
+#[test]
+fn set_rules_radius_reaches_prepare() {
+    /// All-pairs, but it records the radius and counts the calls `prepare` receives.
+    #[derive(Debug, Clone, Default)]
+    struct RecordsRadius {
+        inner: AllPairs,
+        radius: Rc<Cell<f32>>,
+        calls: Rc<Cell<u32>>,
+    }
+    impl NeighbourSearch for RecordsRadius {
+        fn prepare(&mut self, world: &World, positions: &[Vec2], radius: f32) {
+            self.inner.prepare(world, positions, radius);
+            self.radius.set(radius);
+            self.calls.set(self.calls.get() + 1);
+        }
+        fn for_each_candidate<F: FnMut(usize)>(&self, i: usize, visit: F) {
+            self.inner.for_each_candidate(i, visit);
+        }
+    }
+
+    let world = World::new(500.0, 400.0).unwrap();
+    let mut rng = Rng::new(3);
+    let particles = Particles::spawn_uniform(&world, 20, 6, &mut rng).unwrap();
+    let rules = RuleSet::random(6, Params::default(), &mut rng).unwrap();
+    assert_eq!(rules.params().r_attract, 75.0);
+
+    let search = RecordsRadius {
+        // Not a radius any rule set here uses, so a recorded 75 can only come from `prepare`.
+        radius: Rc::new(Cell::new(-1.0)),
+        ..RecordsRadius::default()
+    };
+    let (seen, calls) = (search.radius.clone(), search.calls.clone());
+    let mut sim = Simulation::with_search(world, rules.clone(), particles, DT, search).unwrap();
+    assert_eq!((seen.get(), calls.get()), (-1.0, 0));
+
+    sim.step();
+    assert_eq!((seen.get(), calls.get()), (75.0, 1));
+
+    sim.set_rules(with_radius(&rules, 30.0)).unwrap();
+    // The new radius arrives with the next step, not before.
+    assert_eq!((seen.get(), calls.get()), (75.0, 1));
+    sim.step();
+    assert_eq!((seen.get(), calls.get()), (30.0, 2));
+    sim.step();
+    assert_eq!((seen.get(), calls.get()), (30.0, 3));
+}
+
+#[test]
+fn grid_follows_radius_changes_mid_run() {
+    let world = World::new(500.0, 400.0).unwrap();
+    let mut rng = Rng::new(2_612);
+    let particles = Particles::spawn_uniform(&world, 300, 6, &mut rng).unwrap();
+    let rules = RuleSet::random(6, Params::default(), &mut rng).unwrap();
+    // `Simulation::new` is the grid; the annotations fail to compile if that changes.
+    let mut grid: Simulation<SpatialGrid> =
+        Simulation::new(world, rules.clone(), particles.clone(), DT).unwrap();
+    let mut oracle: Simulation<AllPairs> =
+        Simulation::with_search(world, rules.clone(), particles, DT, AllPairs::default()).unwrap();
+
+    // Grid, finer grid, fallback, finest grid with nothing interacting, and back. The layouts
+    // are what a `SpatialGrid` takes for 300 particles in this world at each radius; 20 and 0
+    // are both limited by the budget of one cell per particle.
+    let stages: [(f32, (usize, usize)); 5] = [
+        (75.0, (6, 5)),
+        (20.0, (19, 15)),
+        (400.0, (1, 1)),
+        (0.0, (19, 15)),
+        (75.0, (6, 5)),
+    ];
+    for (stage, (radius, cells)) in stages.into_iter().enumerate() {
+        let next = with_radius(&rules, radius);
+        grid.set_rules(next.clone()).unwrap();
+        oracle.set_rules(next).unwrap();
+
+        let mut probe = SpatialGrid::new();
+        probe.prepare(&world, grid.particles().positions(), radius);
+        assert_eq!(probe.cells(), cells, "stage {stage}, radius {radius}");
+
+        let before = bits(&grid);
+        for _ in 0..40 {
+            grid.step();
+            oracle.step();
+            assert_same_state(&grid, &oracle);
+        }
+        // Every stage moves the particles, so no stage compares two frozen worlds. With a
+        // radius of 0 they coast on the velocity they already have.
+        assert_ne!(bits(&grid), before, "stage {stage} changed nothing");
+    }
+    assert_eq!(grid.step_count(), 200);
+    assert!(
+        grid.particles()
+            .velocities()
+            .iter()
+            .any(|v| *v != Vec2::ZERO)
+    );
 }

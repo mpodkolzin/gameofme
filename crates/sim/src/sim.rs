@@ -1,14 +1,16 @@
 //! The simulation: a world, a rule set, the particles, and the fixed-timestep step.
 
-use crate::{AllPairs, NeighbourSearch, Particles, RuleSet, SimError, Vec2, World};
+use crate::{NeighbourSearch, Particles, RuleSet, SimError, SpatialGrid, Vec2, World};
 
 /// A running simulation. It owns its rule set and its timestep, so neither can vary from
 /// step to step by accident.
 ///
-/// `N` is the neighbour search. The default, [`AllPairs`], is what [`Simulation::new`] uses,
-/// so most code never names the parameter.
+/// `N` is the neighbour search. The default, [`SpatialGrid`], is what [`Simulation::new`]
+/// uses, so most code never names the parameter. [`AllPairs`](crate::AllPairs) is the slow
+/// reference; a simulation built on it with [`Simulation::with_search`] reaches the same state
+/// bit for bit.
 #[derive(Debug, Clone)]
-pub struct Simulation<N: NeighbourSearch = AllPairs> {
+pub struct Simulation<N: NeighbourSearch = SpatialGrid> {
     world: World,
     rules: RuleSet,
     particles: Particles,
@@ -19,8 +21,8 @@ pub struct Simulation<N: NeighbourSearch = AllPairs> {
     steps: u64,
 }
 
-impl Simulation<AllPairs> {
-    /// Builds a simulation that uses the all-pairs neighbour search.
+impl Simulation<SpatialGrid> {
+    /// Builds a simulation that uses the spatial-grid neighbour search.
     /// See [`Simulation::with_search`] for the checks.
     pub fn new(
         world: World,
@@ -28,7 +30,7 @@ impl Simulation<AllPairs> {
         particles: Particles,
         dt: f32,
     ) -> Result<Self, SimError> {
-        Self::with_search(world, rules, particles, dt, AllPairs::default())
+        Self::with_search(world, rules, particles, dt, SpatialGrid::new())
     }
 }
 
@@ -84,6 +86,7 @@ impl<N: NeighbourSearch> Simulation<N> {
         let positions = &self.particles.positions;
         let colours = &self.particles.colours;
         for (i, slot) in self.forces.iter_mut().enumerate() {
+            let row = rules.row(colours[i]);
             let mut sum = Vec2::ZERO;
             let mut last: Option<usize> = None;
             search.for_each_candidate(i, |j| {
@@ -105,7 +108,7 @@ impl<N: NeighbourSearch> Simulation<N> {
                 if d == 0.0 || d >= params.r_attract {
                     return;
                 }
-                let f = crate::force(d, rules.weight(colours[i], colours[j]), &params);
+                let f = crate::force(d, row[colours[j] as usize], &params);
                 sum += Vec2::new(dv.x / d, dv.y / d) * f;
             });
             *slot = sum;

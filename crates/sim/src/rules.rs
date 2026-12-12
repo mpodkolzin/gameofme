@@ -136,6 +136,16 @@ impl RuleSet {
         );
         self.matrix[subject * self.colours + other]
     }
+
+    /// The weights for the force on a particle of colour `subject`, indexed by the other
+    /// particle's colour. The step fetches this once per particle instead of calling
+    /// [`RuleSet::weight`] once per pair.
+    ///
+    /// Panics if `subject` is not below `colours()`.
+    pub(crate) fn row(&self, subject: u8) -> &[f32] {
+        let start = subject as usize * self.colours;
+        &self.matrix[start..start + self.colours]
+    }
 }
 
 /// Signed force magnitude at distance `d`. Positive pulls the subject toward the other
@@ -510,6 +520,31 @@ mod tests {
         let rules = RuleSet::new(2, vec![0.0; 4], Params::default()).unwrap();
         // Without the check, (0, 2) would silently alias to (1, 0).
         rules.weight(0, 2);
+    }
+
+    #[test]
+    fn row_holds_the_same_weights_as_weight() {
+        let rules = RuleSet::random(5, Params::default(), &mut Rng::new(9)).unwrap();
+        for subject in 0..5u8 {
+            let row = rules.row(subject);
+            assert_eq!(row.len(), 5);
+            for other in 0..5u8 {
+                assert_eq!(
+                    row[other as usize].to_bits(),
+                    rules.weight(subject, other).to_bits(),
+                    "subject {subject}, other {other}"
+                );
+            }
+        }
+        let big = RuleSet::new(256, vec![0.5; 256 * 256], Params::default()).unwrap();
+        assert_eq!(big.row(255), &[0.5; 256]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn row_panics_on_a_colour_that_does_not_exist() {
+        let rules = RuleSet::new(2, vec![0.0; 4], Params::default()).unwrap();
+        rules.row(2);
     }
 
     #[test]
