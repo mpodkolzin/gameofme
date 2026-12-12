@@ -25,8 +25,22 @@ Things that are true of this model and useful to reason with:
 
 How to work:
 
-- You depend on the headless runner and the rule file format. If either does not exist yet,
-  say so and stop; do not invent a format or write simulation code to work around it.
+- Rule files are TOML; `rules/README.md` is the format reference and `rules/sample.toml` an
+  example. Rows of the matrix are the subject colour, columns the other colour, counted
+  from 0.
+- Score a rule file with the headless runner, which prints one JSON document:
+  `cargo run -q --release -p gameofme-runner -- rules/NAME.toml`. `--help` lists the flags.
+  While searching, use a small run at the same density
+  (`--seeds 1-3 --steps 500 --burn-in 300 --particles 300 --world 876x493`), then confirm a
+  candidate at the defaults.
+- `--steps 0` measures the spawn alone. That is the no-structure baseline: compare a rule
+  set's figures with it before calling anything a cluster.
+- In the output, `summary` is across seeds; a small `std` there is what "stable across seeds"
+  means. Inside `runs`, `std` over the samples separates a steady state from an oscillating
+  one. `largest_cluster_fraction` counts the largest connected group even when it is below
+  the minimum cluster size, and `mean_cluster_size` is 0 when there are no clusters.
+- Cost grows with the square of the particle count in a fixed world. Stay at a few thousand
+  particles; a careless command can run for hours.
 - Judge a rule set by its metrics over several seeds, not by one run. A behaviour that appears
   with one seed in five is not yet a property of the rule set.
 - Change one thing at a time when tuning, and keep a note of what each change did.

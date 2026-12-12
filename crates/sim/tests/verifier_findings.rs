@@ -218,11 +218,12 @@ fn subnormal_max_speed_is_rejected() {
         max_speed,
         ..Params::default()
     };
-    assert_eq!(params.validate(), Err(SimError::InvalidParams));
-    assert_eq!(
-        RuleSet::new(1, vec![0.0], params),
-        Err(SimError::InvalidParams)
-    );
+    let expected = SimError::InvalidParam {
+        field: "max_speed",
+        value: max_speed,
+    };
+    assert_eq!(params.validate(), Err(expected.clone()));
+    assert_eq!(RuleSet::new(1, vec![0.0], params), Err(expected));
 }
 
 /// Two particles 1.4e20 apart with `r_repel` = 1e24 are deep inside the repulsion radius, and

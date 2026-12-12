@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 bevy = "0.20"
+gameofme-rules = { path = "../rules" }
 gameofme-sim = { path = "../sim" }

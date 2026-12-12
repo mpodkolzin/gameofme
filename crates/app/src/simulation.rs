@@ -50,28 +50,66 @@ pub fn build_simulation(config: &SimConfig, seed: u64) -> Result<Simulation, Sim
     )
 }
 
-/// The running simulation, with the seed and config it was built from.
+/// Builds a simulation that runs the given rules, from a config and a seed.
+///
+/// The colour count is the rule set's; `config.colours` is ignored. The seed only places the
+/// particles, through [`Simulation::from_seed`], so for one seed the spawn differs from
+/// [`build_simulation`]'s, which draws its random rules from the same generator first.
+pub fn build_simulation_with_rules(
+    config: &SimConfig,
+    seed: u64,
+    rules: &RuleSet,
+) -> Result<Simulation, SimError> {
+    let world = SimWorld::new(config.world_width, config.world_height)?;
+    Simulation::from_seed(
+        world,
+        rules.clone(),
+        config.particles,
+        (1.0 / config.steps_per_second) as f32,
+        seed,
+    )
+}
+
+/// Picks the builder: the given rules when there are some, random rules from the seed
+/// otherwise.
+fn build_for(
+    config: &SimConfig,
+    seed: u64,
+    rules: Option<&RuleSet>,
+) -> Result<Simulation, SimError> {
+    match rules {
+        Some(rules) => build_simulation_with_rules(config, seed, rules),
+        None => build_simulation(config, seed),
+    }
+}
+
+/// The running simulation, with the seed, the config and the rules it was built from.
 #[derive(Resource)]
 pub struct SimState {
     pub sim: Simulation,
     pub seed: u64,
     pub config: SimConfig,
+    /// Rules loaded from a file, kept across restarts; `None` draws random rules per seed.
+    pub rules: Option<RuleSet>,
 }
 
 /// Inserts [`SimState`] and steps it in `FixedUpdate`.
 pub struct SimPlugin {
     pub config: SimConfig,
     pub seed: u64,
+    /// Rules to run instead of the random ones drawn from the seed.
+    pub rules: Option<RuleSet>,
 }
 
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
-        let sim = build_simulation(&self.config, self.seed)
+        let sim = build_for(&self.config, self.seed, self.rules.as_ref())
             .expect("the simulation config given to SimPlugin must be valid");
         app.insert_resource(SimState {
             sim,
             seed: self.seed,
             config: self.config,
+            rules: self.rules.clone(),
         })
         .add_systems(Startup, configure_time)
         .add_systems(FixedUpdate, step_simulation)
@@ -92,13 +130,13 @@ fn step_simulation(mut state: ResMut<SimState>) {
     state.sim.step();
 }
 
-/// `R` restarts with the next seed.
+/// `R` restarts with the next seed, keeping rules that came from a file.
 pub(crate) fn restart_on_key(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<SimState>) {
     if !keys.just_pressed(KeyCode::KeyR) {
         return;
     }
     let seed = state.seed.wrapping_add(1);
-    match build_simulation(&state.config, seed) {
+    match build_for(&state.config, seed, state.rules.as_ref()) {
         Ok(sim) => {
             state.sim = sim;
             state.seed = seed;
@@ -130,6 +168,29 @@ mod tests {
             .add_plugins(SimPlugin {
                 config: small(),
                 seed: 7,
+                rules: None,
+            });
+        app
+    }
+
+    /// Three colours, each drawn to the next: an asymmetric matrix no seed would draw.
+    fn three_colours() -> RuleSet {
+        RuleSet::new(
+            3,
+            vec![0.4, 0.7, -0.5, -0.5, 0.4, 0.7, 0.7, -0.5, 0.4],
+            Params::default(),
+        )
+        .unwrap()
+    }
+
+    fn headless_with_rules(rules: RuleSet) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_plugins(SimPlugin {
+                config: small(),
+                seed: 7,
+                rules: Some(rules),
             });
         app
     }
@@ -347,5 +408,142 @@ mod tests {
         }
         assert_eq!(sim.step_count(), 120);
         assert_ne!(sim.particles(), &start, "the simulation did not move");
+    }
+
+    #[test]
+    fn given_rules_set_the_colour_count_and_the_matrix() {
+        let rules = three_colours();
+        // `config.colours` stays 6 and is ignored.
+        let sim = build_simulation_with_rules(&small(), 11, &rules).unwrap();
+        assert_eq!(small().colours, 6);
+        assert_eq!(sim.rules(), &rules);
+        assert_eq!(sim.rules().colours(), 3);
+        assert_eq!(
+            sim.rules().matrix(),
+            &[0.4, 0.7, -0.5, -0.5, 0.4, 0.7, 0.7, -0.5, 0.4]
+        );
+        assert_eq!(sim.particles().len(), 50);
+        assert_eq!(sim.step_count(), 0);
+        assert!(sim.particles().colours().iter().all(|&colour| colour < 3));
+        for colour in 0..3 {
+            assert!(
+                sim.particles().colours().contains(&colour),
+                "no particle of colour {colour}"
+            );
+        }
+    }
+
+    #[test]
+    fn given_rules_build_what_from_seed_builds() {
+        let rules = three_colours();
+        for seed in [0, 1, 42, u64::MAX] {
+            let mut built = build_simulation_with_rules(&small(), seed, &rules).unwrap();
+            let mut direct = Simulation::from_seed(
+                SimWorld::new(1600.0, 900.0).unwrap(),
+                rules.clone(),
+                50,
+                1.0_f32 / 60.0,
+                seed,
+            )
+            .unwrap();
+            assert_eq!(built.world(), direct.world());
+            assert_eq!(built.rules(), direct.rules());
+            assert_eq!(built.dt().to_bits(), direct.dt().to_bits());
+            assert_eq!(built.particles(), direct.particles(), "seed {seed}, spawn");
+            for _ in 0..30 {
+                built.step();
+                direct.step();
+            }
+            assert_eq!(
+                built.particles(),
+                direct.particles(),
+                "seed {seed}, step 30"
+            );
+        }
+    }
+
+    #[test]
+    fn given_rules_are_the_same_for_every_seed_but_the_spawn_is_not() {
+        let rules = three_colours();
+        let a = build_simulation_with_rules(&small(), 11, &rules).unwrap();
+        let b = build_simulation_with_rules(&small(), 11, &rules).unwrap();
+        let c = build_simulation_with_rules(&small(), 12, &rules).unwrap();
+        assert_eq!(a.particles(), b.particles());
+        assert_eq!(a.rules(), c.rules());
+        assert_ne!(a.particles(), c.particles());
+    }
+
+    #[test]
+    fn given_rules_with_an_invalid_config_are_an_error() {
+        let rules = three_colours();
+        let no_width = SimConfig {
+            world_width: 0.0,
+            ..small()
+        };
+        assert!(build_simulation_with_rules(&no_width, 1, &rules).is_err());
+        let no_rate = SimConfig {
+            steps_per_second: 0.0,
+            ..small()
+        };
+        assert!(build_simulation_with_rules(&no_rate, 1, &rules).is_err());
+        // A colour count of zero in the config does not matter: the rules carry their own.
+        let no_colours = SimConfig {
+            colours: 0,
+            ..small()
+        };
+        assert!(build_simulation_with_rules(&no_colours, 1, &rules).is_ok());
+    }
+
+    #[test]
+    fn plugin_without_rules_builds_the_random_simulation() {
+        let app = headless();
+        let state = app.world().resource::<SimState>();
+        let fresh = build_simulation(&small(), 7).unwrap();
+        assert!(state.rules.is_none());
+        assert_eq!(state.sim.particles(), fresh.particles());
+        assert_eq!(state.sim.rules(), fresh.rules());
+    }
+
+    #[test]
+    fn plugin_with_rules_builds_from_them() {
+        let rules = three_colours();
+        let app = headless_with_rules(rules.clone());
+        let state = app.world().resource::<SimState>();
+        let fresh = build_simulation_with_rules(&small(), 7, &rules).unwrap();
+        assert_eq!(state.seed, 7);
+        assert_eq!(state.rules.as_ref(), Some(&rules));
+        assert_eq!(state.sim.rules(), &rules);
+        assert_eq!(state.sim.particles(), fresh.particles());
+    }
+
+    #[test]
+    fn r_keeps_the_given_rules_and_advances_the_seed() {
+        let rules = three_colours();
+        let mut app = headless_with_rules(rules.clone());
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(steps(&app), 3);
+
+        // Stop time so the restarted simulation is observed before it steps.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        for expected_seed in [8, 9] {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::KeyR);
+            keys.clear();
+            keys.press(KeyCode::KeyR);
+            app.update();
+
+            let state = app.world().resource::<SimState>();
+            assert_eq!(state.seed, expected_seed);
+            assert_eq!(state.rules.as_ref(), Some(&rules));
+            assert_eq!(state.sim.step_count(), 0);
+            assert_eq!(state.sim.rules(), &rules);
+            let fresh = build_simulation_with_rules(&small(), expected_seed, &rules).unwrap();
+            assert_eq!(state.sim.particles(), fresh.particles());
+            let random = build_simulation(&small(), expected_seed).unwrap();
+            assert_ne!(state.sim.rules().matrix(), random.rules().matrix());
+        }
     }
 }

@@ -2804,7 +2804,27 @@ name = "gameofme"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "gameofme-rules",
  "gameofme-sim",
+]
+
+[[package]]
+name = "gameofme-rules"
+version = "0.1.0"
+dependencies = [
+ "gameofme-sim",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "gameofme-runner"
+version = "0.1.0"
+dependencies = [
+ "gameofme-rules",
+ "gameofme-sim",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,17 @@
+# One colour that ignores itself: only the short-range repulsion acts. Used by the
+# behaviour tests as the counterpart of attract.toml.
+format = 1
+name = "inert"
+description = "One colour, zero matrix, default parameters."
+
+matrix = [
+    [0.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

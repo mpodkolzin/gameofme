@@ -1,0 +1,24 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "sample"
+description = """
+Format sample: three colours, each drawn to the next and pushed away by the previous.
+Not a library entry; its behaviour has not been characterised.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# The number of rows is the number of colours; every row has that many entries.
+matrix = [
+    [ 0.4,  0.7, -0.5],
+    [-0.5,  0.4,  0.7],
+    [ 0.7, -0.5,  0.4],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

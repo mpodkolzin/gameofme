@@ -128,6 +128,7 @@ mod tests {
                         ..SimConfig::default()
                     },
                     seed: 9,
+                    rules: None,
                 },
                 HudPlugin,
             ))

@@ -207,6 +207,7 @@ mod tests {
                     ..SimConfig::default()
                 },
                 seed: 1,
+                rules: None,
             })
             .add_systems(Startup, spawn_camera);
         app.update();
@@ -248,6 +249,7 @@ mod tests {
                         ..SimConfig::default()
                     },
                     seed: 1,
+                    rules: None,
                 },
                 CameraPlugin,
             ));

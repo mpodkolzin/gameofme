@@ -39,23 +39,31 @@ impl Params {
     ///
     /// Subnormal values are rejected because arithmetic on them loses too much precision for
     /// the step to keep its promises: a subnormal `max_speed`, for example, cannot be honoured.
+    ///
+    /// The first failure is reported: the six values in declaration order as `InvalidParam`
+    /// with the field's name, then the ordering of the radii as `UnorderedRadii`.
     pub fn validate(&self) -> Result<(), SimError> {
         let all = [
-            self.r_repel,
-            self.r_peak,
-            self.r_attract,
-            self.force_strength,
-            self.friction,
-            self.max_speed,
+            ("r_repel", self.r_repel),
+            ("r_peak", self.r_peak),
+            ("r_attract", self.r_attract),
+            ("force_strength", self.force_strength),
+            ("friction", self.friction),
+            ("max_speed", self.max_speed),
         ];
-        let each_ok = all
-            .iter()
-            .all(|v| v.is_finite() && *v >= 0.0 && (*v == 0.0 || v.is_normal()));
-        let ordered = self.r_repel <= self.r_peak && self.r_peak <= self.r_attract;
-        if each_ok && ordered {
+        for (field, value) in all {
+            if !(value.is_finite() && value >= 0.0 && (value == 0.0 || value.is_normal())) {
+                return Err(SimError::InvalidParam { field, value });
+            }
+        }
+        if self.r_repel <= self.r_peak && self.r_peak <= self.r_attract {
             Ok(())
         } else {
-            Err(SimError::InvalidParams)
+            Err(SimError::UnorderedRadii {
+                r_repel: self.r_repel,
+                r_peak: self.r_peak,
+                r_attract: self.r_attract,
+            })
         }
     }
 }
@@ -77,16 +85,27 @@ impl RuleSet {
     ///
     /// Requires `1 <= colours <= 256`, `matrix.len() == colours * colours`, every weight
     /// finite and in `[-1, 1]`, and valid `params`.
+    ///
+    /// The first failure is reported, in this order: the colour count, the matrix length, the
+    /// first bad weight in row-major order (row = subject, column = other, both from zero),
+    /// then the parameters in the order of [`Params::validate`].
     pub fn new(colours: usize, matrix: Vec<f32>, params: Params) -> Result<RuleSet, SimError> {
         if !(1..=Self::MAX_COLOURS).contains(&colours) {
-            return Err(SimError::InvalidColourCount);
+            return Err(SimError::InvalidColourCount { colours });
         }
         if matrix.len() != colours * colours {
-            return Err(SimError::InvalidMatrix);
+            return Err(SimError::InvalidMatrixLength {
+                colours,
+                len: matrix.len(),
+            });
         }
         // `contains` is false for NaN, so this also rejects non-finite weights.
-        if !matrix.iter().all(|w| (-1.0..=1.0).contains(w)) {
-            return Err(SimError::InvalidMatrix);
+        if let Some(index) = matrix.iter().position(|w| !(-1.0..=1.0).contains(w)) {
+            return Err(SimError::InvalidWeight {
+                subject: index / colours,
+                other: index % colours,
+                value: matrix[index],
+            });
         }
         params.validate()?;
         Ok(RuleSet {
@@ -100,7 +119,7 @@ impl RuleSet {
     /// `next_f32() * 2.0 - 1.0`. Nothing is drawn if `colours` or `params` is invalid.
     pub fn random(colours: usize, params: Params, rng: &mut Rng) -> Result<RuleSet, SimError> {
         if !(1..=Self::MAX_COLOURS).contains(&colours) {
-            return Err(SimError::InvalidColourCount);
+            return Err(SimError::InvalidColourCount { colours });
         }
         params.validate()?;
         let matrix = (0..colours * colours)
@@ -355,14 +374,20 @@ mod tests {
                 let p = with_one(name, set, bad);
                 assert_eq!(
                     p.validate(),
-                    Err(SimError::InvalidParams),
+                    Err(SimError::InvalidParam {
+                        field: name,
+                        value: bad
+                    }),
                     "{name} = {bad:e}"
                 );
             }
         }
         assert_eq!(
             all_at(f32::from_bits(1)).validate(),
-            Err(SimError::InvalidParams)
+            Err(SimError::InvalidParam {
+                field: "r_repel",
+                value: f32::from_bits(1)
+            })
         );
     }
 
@@ -384,14 +409,12 @@ mod tests {
             max_speed: f32::from_bits(1),
             ..Params::default()
         };
-        assert_eq!(
-            RuleSet::new(1, vec![0.0], bad),
-            Err(SimError::InvalidParams)
-        );
-        assert_eq!(
-            RuleSet::random(1, bad, &mut Rng::new(1)),
-            Err(SimError::InvalidParams)
-        );
+        let expected = SimError::InvalidParam {
+            field: "max_speed",
+            value: f32::from_bits(1),
+        };
+        assert_eq!(RuleSet::new(1, vec![0.0], bad), Err(expected.clone()));
+        assert_eq!(RuleSet::random(1, bad, &mut Rng::new(1)), Err(expected));
     }
 
     #[test]
@@ -409,37 +432,38 @@ mod tests {
 
     #[test]
     fn validate_rejects_nan_infinite_and_negative_in_every_field() {
-        let setters: [fn(&mut Params, f32); 6] = [
-            |p, v| p.r_repel = v,
-            |p, v| p.r_peak = v,
-            |p, v| p.r_attract = v,
-            |p, v| p.force_strength = v,
-            |p, v| p.friction = v,
-            |p, v| p.max_speed = v,
-        ];
-        for set in setters {
+        for (name, set) in SETTERS {
             for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
                 let mut p = Params::default();
                 set(&mut p, bad);
-                assert_eq!(p.validate(), Err(SimError::InvalidParams), "{p:?}");
+                // The payload can be NaN, which is not equal to itself, so compare by bits.
+                assert!(
+                    matches!(
+                        p.validate(),
+                        Err(SimError::InvalidParam { field, value })
+                            if field == name && value.to_bits() == bad.to_bits()
+                    ),
+                    "{p:?}: {:?}",
+                    p.validate()
+                );
             }
         }
     }
 
     #[test]
     fn validate_rejects_unordered_radii() {
-        assert_eq!(
-            radii(60.0, 50.0, 75.0).validate(),
-            Err(SimError::InvalidParams)
-        );
-        assert_eq!(
-            radii(25.0, 80.0, 75.0).validate(),
-            Err(SimError::InvalidParams)
-        );
-        assert_eq!(
-            radii(75.0, 50.0, 25.0).validate(),
-            Err(SimError::InvalidParams)
-        );
+        for (r_repel, r_peak, r_attract) in
+            [(60.0, 50.0, 75.0), (25.0, 80.0, 75.0), (75.0, 50.0, 25.0)]
+        {
+            assert_eq!(
+                radii(r_repel, r_peak, r_attract).validate(),
+                Err(SimError::UnorderedRadii {
+                    r_repel,
+                    r_peak,
+                    r_attract
+                })
+            );
+        }
     }
 
     #[test]
@@ -466,11 +490,11 @@ mod tests {
     fn new_rejects_bad_colour_counts() {
         assert_eq!(
             RuleSet::new(0, vec![], Params::default()),
-            Err(SimError::InvalidColourCount)
+            Err(SimError::InvalidColourCount { colours: 0 })
         );
         assert_eq!(
             RuleSet::new(257, vec![0.0; 257 * 257], Params::default()),
-            Err(SimError::InvalidColourCount)
+            Err(SimError::InvalidColourCount { colours: 257 })
         );
     }
 
@@ -479,7 +503,7 @@ mod tests {
         for len in [0, 3, 5] {
             assert_eq!(
                 RuleSet::new(2, vec![0.0; len], Params::default()),
-                Err(SimError::InvalidMatrix)
+                Err(SimError::InvalidMatrixLength { colours: 2, len })
             );
         }
     }
@@ -494,10 +518,15 @@ mod tests {
             f32::INFINITY,
             f32::NEG_INFINITY,
         ] {
-            assert_eq!(
-                RuleSet::new(2, vec![0.0, bad, 0.0, 0.0], Params::default()),
-                Err(SimError::InvalidMatrix),
-                "weight {bad}"
+            // The payload can be NaN, which is not equal to itself, so compare by bits.
+            let result = RuleSet::new(2, vec![0.0, bad, 0.0, 0.0], Params::default());
+            assert!(
+                matches!(
+                    result,
+                    Err(SimError::InvalidWeight { subject: 0, other: 1, value })
+                        if value.to_bits() == bad.to_bits()
+                ),
+                "weight {bad}: {result:?}"
             );
         }
     }
@@ -508,10 +537,10 @@ mod tests {
             friction: f32::NAN,
             ..Params::default()
         };
-        assert_eq!(
+        assert!(matches!(
             RuleSet::new(1, vec![0.0], bad),
-            Err(SimError::InvalidParams)
-        );
+            Err(SimError::InvalidParam { field: "friction", value }) if value.is_nan()
+        ));
     }
 
     #[test]
@@ -580,11 +609,11 @@ mod tests {
         let untouched = rng.clone();
         assert_eq!(
             RuleSet::random(0, Params::default(), &mut rng),
-            Err(SimError::InvalidColourCount)
+            Err(SimError::InvalidColourCount { colours: 0 })
         );
         assert_eq!(
             RuleSet::random(257, Params::default(), &mut rng),
-            Err(SimError::InvalidColourCount)
+            Err(SimError::InvalidColourCount { colours: 257 })
         );
         let bad = Params {
             max_speed: -1.0,
@@ -592,8 +621,203 @@ mod tests {
         };
         assert_eq!(
             RuleSet::random(6, bad, &mut rng),
-            Err(SimError::InvalidParams)
+            Err(SimError::InvalidParam {
+                field: "max_speed",
+                value: -1.0
+            })
         );
         assert_eq!(rng, untouched);
+    }
+
+    // --- which value an error names, and which failure is reported first ---
+
+    #[test]
+    fn each_parameter_reports_its_own_name_for_every_kind_of_bad_value() {
+        let largest_subnormal = f32::from_bits(0x007F_FFFF);
+        let bad_values = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -1.0,
+            -f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            largest_subnormal,
+        ];
+        for (name, set) in SETTERS {
+            for bad in bad_values {
+                // Every other field keeps its default, so the radii may also be out of order;
+                // the named field must still be the one reported.
+                let mut p = Params::default();
+                set(&mut p, bad);
+                for result in [p.validate(), RuleSet::new(1, vec![0.0], p).map(|_| ())] {
+                    assert!(
+                        matches!(
+                            result,
+                            Err(SimError::InvalidParam { field, value })
+                                if field == name && value.to_bits() == bad.to_bits()
+                        ),
+                        "{name} = {bad:e}: {result:?}"
+                    );
+                    let message = result.unwrap_err().to_string();
+                    assert!(message.contains(name), "{message:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_bad_parameter_in_declaration_order_is_reported() {
+        for first in 0..SETTERS.len() {
+            // Every field from `first` onward is bad; the earlier ones are zero, which is valid.
+            let mut p = all_at(0.0);
+            for (_, set) in &SETTERS[first..] {
+                set(&mut p, -1.0);
+            }
+            assert_eq!(
+                p.validate(),
+                Err(SimError::InvalidParam {
+                    field: SETTERS[first].0,
+                    value: -1.0
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_parameter_is_reported_before_unordered_radii() {
+        let p = Params {
+            friction: -1.0,
+            ..radii(75.0, 50.0, 25.0)
+        };
+        assert_eq!(
+            p.validate(),
+            Err(SimError::InvalidParam {
+                field: "friction",
+                value: -1.0
+            })
+        );
+    }
+
+    #[test]
+    fn unordered_radii_report_all_three_values() {
+        let error = radii(60.0, 50.0, 75.0).validate().unwrap_err();
+        assert_eq!(
+            error,
+            SimError::UnorderedRadii {
+                r_repel: 60.0,
+                r_peak: 50.0,
+                r_attract: 75.0
+            }
+        );
+        let message = error.to_string();
+        for part in ["60.0", "50.0", "75.0"] {
+            assert!(message.contains(part), "{message:?}");
+        }
+    }
+
+    #[test]
+    fn a_bad_weight_reports_its_row_and_column() {
+        let colours = 5;
+        for subject in 0..colours {
+            for other in 0..colours {
+                let mut matrix = vec![0.25; colours * colours];
+                matrix[subject * colours + other] = 1.5;
+                let error = RuleSet::new(colours, matrix, Params::default()).unwrap_err();
+                assert_eq!(
+                    error,
+                    SimError::InvalidWeight {
+                        subject,
+                        other,
+                        value: 1.5
+                    }
+                );
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "matrix row {subject}, column {other} is 1.5; weights must be in [-1, 1]"
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_reported_weight_is_the_one_weight_reads_at_that_row_and_column() {
+        // Row 1, column 2 of a 3-colour matrix is index 5, not index 7.
+        let mut matrix = vec![0.0; 9];
+        matrix[5] = -2.0;
+        assert_eq!(
+            RuleSet::new(3, matrix, Params::default()),
+            Err(SimError::InvalidWeight {
+                subject: 1,
+                other: 2,
+                value: -2.0
+            })
+        );
+    }
+
+    #[test]
+    fn with_two_bad_weights_the_row_major_first_is_reported() {
+        // (2, 0) is index 6 and (0, 2) is index 2: the later row comes second even though its
+        // column is smaller.
+        let mut matrix = vec![0.0; 9];
+        matrix[6] = 3.0;
+        matrix[2] = -4.0;
+        assert_eq!(
+            RuleSet::new(3, matrix, Params::default()),
+            Err(SimError::InvalidWeight {
+                subject: 0,
+                other: 2,
+                value: -4.0
+            })
+        );
+
+        // Same row: the smaller column wins.
+        let mut matrix = vec![0.0; 9];
+        matrix[5] = f32::INFINITY;
+        matrix[4] = 1.25;
+        assert_eq!(
+            RuleSet::new(3, matrix, Params::default()),
+            Err(SimError::InvalidWeight {
+                subject: 1,
+                other: 1,
+                value: 1.25
+            })
+        );
+    }
+
+    #[test]
+    fn new_reports_colour_count_then_length_then_weight_then_params() {
+        let bad_params = Params {
+            friction: -1.0,
+            ..Params::default()
+        };
+        // Everything is wrong: the colour count is reported.
+        assert_eq!(
+            RuleSet::new(0, vec![9.0], bad_params),
+            Err(SimError::InvalidColourCount { colours: 0 })
+        );
+        // Length, weight and parameters are wrong: the length is reported.
+        assert_eq!(
+            RuleSet::new(2, vec![9.0; 3], bad_params),
+            Err(SimError::InvalidMatrixLength { colours: 2, len: 3 })
+        );
+        // Weight and parameters are wrong: the weight is reported.
+        assert_eq!(
+            RuleSet::new(2, vec![0.0, 0.0, 0.0, 9.0], bad_params),
+            Err(SimError::InvalidWeight {
+                subject: 1,
+                other: 1,
+                value: 9.0
+            })
+        );
+        // Only the parameters are wrong.
+        assert_eq!(
+            RuleSet::new(2, vec![0.0; 4], bad_params),
+            Err(SimError::InvalidParam {
+                field: "friction",
+                value: -1.0
+            })
+        );
     }
 }

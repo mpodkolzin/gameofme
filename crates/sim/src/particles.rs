@@ -38,8 +38,15 @@ impl Particles {
     /// Spawns `count` particles at rest, uniformly over the world, each with a random colour
     /// below `colours`.
     ///
-    /// Each particle takes three draws in this order: x, y, colour. Returns
-    /// `InvalidColourCount`, drawing nothing, unless `1 <= colours <= 256`.
+    /// Each particle takes three draws in this order: x, y, colour.
+    ///
+    /// Returns `InvalidColourCount` unless `1 <= colours <= 256`, and `TooManyParticles` if
+    /// memory for `count` particles cannot be reserved. Both are decided before the first
+    /// draw, so a failure leaves `rng` untouched, and neither panics.
+    ///
+    /// The reservation catches a count whose size overflows and an allocator that refuses.
+    /// It cannot catch an operating system that grants memory it does not have, so a caller
+    /// taking the count from outside should also cap it.
     pub fn spawn_uniform(
         world: &World,
         count: usize,
@@ -47,13 +54,24 @@ impl Particles {
         rng: &mut Rng,
     ) -> Result<Particles, SimError> {
         if !(1..=RuleSet::MAX_COLOURS).contains(&colours) {
-            return Err(SimError::InvalidColourCount);
+            return Err(SimError::InvalidColourCount { colours });
         }
-        let mut particles = Particles {
-            positions: Vec::with_capacity(count),
-            velocities: vec![Vec2::ZERO; count],
-            colours: Vec::with_capacity(count),
-        };
+        let too_many = |_| SimError::TooManyParticles { count };
+        let mut particles = Particles::default();
+        particles
+            .positions
+            .try_reserve_exact(count)
+            .map_err(too_many)?;
+        particles
+            .velocities
+            .try_reserve_exact(count)
+            .map_err(too_many)?;
+        particles
+            .colours
+            .try_reserve_exact(count)
+            .map_err(too_many)?;
+        // Within the capacity reserved above, so this does not allocate.
+        particles.velocities.resize(count, Vec2::ZERO);
         for _ in 0..count {
             let x = rng.next_f32() * world.width();
             let y = rng.next_f32() * world.height();
@@ -245,10 +263,45 @@ mod tests {
         for colours in [0, 257, 1_000] {
             assert_eq!(
                 Particles::spawn_uniform(&world(), 10, colours, &mut rng),
-                Err(SimError::InvalidColourCount)
+                Err(SimError::InvalidColourCount { colours })
             );
         }
         assert_eq!(rng, untouched);
+    }
+
+    #[test]
+    fn spawn_of_an_absurd_count_fails_without_panicking_or_drawing() {
+        let mut rng = Rng::new(4);
+        let untouched = rng.clone();
+        // `usize::MAX` overflows the size of every array; `usize::MAX / 8` overflows the
+        // 8-byte position and velocity arrays (above `isize::MAX` bytes) but not the colours.
+        for count in [usize::MAX, usize::MAX / 8] {
+            let result = Particles::spawn_uniform(&world(), count, 6, &mut rng);
+            assert_eq!(result, Err(SimError::TooManyParticles { count }));
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains(&count.to_string()), "{message:?}");
+        }
+        assert_eq!(rng, untouched);
+    }
+
+    #[test]
+    fn spawn_reports_a_bad_colour_count_before_an_absurd_count() {
+        let mut rng = Rng::new(4);
+        let untouched = rng.clone();
+        assert_eq!(
+            Particles::spawn_uniform(&world(), usize::MAX, 0, &mut rng),
+            Err(SimError::InvalidColourCount { colours: 0 })
+        );
+        assert_eq!(rng, untouched);
+    }
+
+    #[test]
+    fn spawn_fills_all_three_arrays_and_leaves_every_particle_at_rest() {
+        let p = Particles::spawn_uniform(&world(), 777, 6, &mut Rng::new(4)).unwrap();
+        assert_eq!(p.positions.len(), 777);
+        assert_eq!(p.velocities.len(), 777);
+        assert_eq!(p.colours.len(), 777);
+        assert!(p.velocities.iter().all(|v| *v == Vec2::ZERO));
     }
 
     #[test]

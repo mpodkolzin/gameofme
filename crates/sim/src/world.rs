@@ -10,15 +10,19 @@ pub struct World {
 }
 
 impl World {
-    /// Builds a world. Both sizes must be finite, greater than zero and at most
-    /// `f32::MAX / 4`, so that sums of a position and a displacement cannot overflow.
+    /// Builds a world. Both sizes must be normal numbers (so not NaN, infinite, zero or
+    /// subnormal), greater than zero and at most `f32::MAX / 4`, so that sums of a position
+    /// and a displacement cannot overflow.
+    ///
+    /// Returns `InvalidWorld` naming the first bad size: `"width"` is checked before
+    /// `"height"`.
     pub fn new(width: f32, height: f32) -> Result<World, SimError> {
-        let valid = |size: f32| size.is_finite() && size > 0.0 && size <= f32::MAX / 4.0;
-        if valid(width) && valid(height) {
-            Ok(World { width, height })
-        } else {
-            Err(SimError::InvalidWorld)
+        for (field, value) in [("width", width), ("height", height)] {
+            if !(value.is_normal() && value > 0.0 && value <= f32::MAX / 4.0) {
+                return Err(SimError::InvalidWorld { field, value });
+            }
         }
+        Ok(World { width, height })
     }
 
     /// The world's width.
@@ -103,9 +107,70 @@ mod tests {
             f32::MAX,
             f32::MAX / 2.0,
         ] {
-            assert_eq!(World::new(bad, 10.0), Err(SimError::InvalidWorld));
-            assert_eq!(World::new(10.0, bad), Err(SimError::InvalidWorld));
+            // The payload can be NaN, which is not equal to itself, so compare by bits.
+            assert!(matches!(
+                World::new(bad, 10.0),
+                Err(SimError::InvalidWorld { field: "width", value })
+                    if value.to_bits() == bad.to_bits()
+            ));
+            assert!(matches!(
+                World::new(10.0, bad),
+                Err(SimError::InvalidWorld { field: "height", value })
+                    if value.to_bits() == bad.to_bits()
+            ));
         }
+    }
+
+    #[test]
+    fn new_rejects_subnormal_sizes_and_accepts_the_smallest_normal() {
+        let largest_subnormal = f32::from_bits(0x007F_FFFF);
+        assert!(largest_subnormal > 0.0 && !largest_subnormal.is_normal());
+        for bad in [f32::from_bits(1), 1e-40, largest_subnormal] {
+            assert_eq!(
+                World::new(bad, 10.0),
+                Err(SimError::InvalidWorld {
+                    field: "width",
+                    value: bad
+                }),
+                "width = {bad:e}"
+            );
+            assert_eq!(
+                World::new(10.0, bad),
+                Err(SimError::InvalidWorld {
+                    field: "height",
+                    value: bad
+                }),
+                "height = {bad:e}"
+            );
+        }
+        let smallest = World::new(f32::MIN_POSITIVE, f32::MIN_POSITIVE).unwrap();
+        assert_eq!(smallest.width(), f32::MIN_POSITIVE);
+        assert_eq!(smallest.height(), f32::MIN_POSITIVE);
+        assert!(World::new(f32::MIN_POSITIVE, 10.0).is_ok());
+        assert!(World::new(10.0, f32::MIN_POSITIVE).is_ok());
+    }
+
+    #[test]
+    fn new_reports_the_width_when_both_sizes_are_bad() {
+        assert_eq!(
+            World::new(-1.0, -2.0),
+            Err(SimError::InvalidWorld {
+                field: "width",
+                value: -1.0
+            })
+        );
+        assert_eq!(
+            World::new(5.0, -2.0),
+            Err(SimError::InvalidWorld {
+                field: "height",
+                value: -2.0
+            })
+        );
+        let message = World::new(5.0, -2.0).unwrap_err().to_string();
+        assert!(
+            message.contains("height") && message.contains("-2.0"),
+            "{message:?}"
+        );
     }
 
     #[test]

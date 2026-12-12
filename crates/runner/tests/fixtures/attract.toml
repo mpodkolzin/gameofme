@@ -1,0 +1,16 @@
+# One colour that attracts itself at full strength. Used by the behaviour tests.
+format = 1
+name = "attract"
+description = "One colour, self-weight 1, default parameters."
+
+matrix = [
+    [1.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

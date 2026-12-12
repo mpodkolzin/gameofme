@@ -17,23 +17,35 @@ why it fits, so the session doubles as a lesson.
 ## Current state
 
 Milestones 1 to 3 are done: the simulation core is tested, the app draws it, and neighbour
-search uses a spatial grid. A person confirmed the picture and the controls at the window on
-2026-12-10, before the grid; the grid is tested to give the same states, but nobody has looked
-at the window since. Agents cannot see the window, so any change to what is drawn needs a
-person to look again. Milestone 4 (rule files, headless runner and metrics) is next. Update
-this section as milestones land.
+search uses a spatial grid. Milestone 4 (rule files, headless runner and metrics) is built,
+verified and reviewed; it stays open until a person runs the window checks in
+`docs/design/04-rule-files-runner.md` section 3, because the app can now draw a rule file and
+nobody has seen that. A person last confirmed the picture and the controls at the window on
+2026-12-10, before the grid and before rule files. Agents cannot see the window, so any change
+to what is drawn needs a person to look again. Update this section as milestones land.
 
 - `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
   `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour
   search sits behind the `NeighbourSearch` trait: `SpatialGrid` (a wrapped grid, the default)
   and `AllPairs` (the slow oracle, reached with `Simulation::with_search`). The two give
   bit-identical state, and tests compare them. It has its own `Vec2` and its own
-  seeded `Rng`; do not add `glam` or `rand` to it.
+  seeded `Rng`; do not add `glam` or `rand` to it. `metrics` measures a state (mean speed,
+  kinetic energy, cluster figures from connected components). `Simulation::from_seed` is the
+  one way to build from a seed; the runner and the app both use it. `SimError` names the bad
+  field and value.
+- `crates/rules` (`gameofme-rules`): rule files in TOML: `parse`, `load`, `to_toml`. Uses
+  `serde` and `toml`. It checks shape and version only; values are validated by the core. The
+  format reference is `rules/README.md`, and `rules/` is the rule library directory.
+- `crates/runner` (`gameofme-runner`, binary `gameofme-run`): steps a rule file over several
+  seeds and prints metrics as one JSON document, byte-identical for the same build and
+  arguments. `run()` is a library function so later code can score rule sets in-process. Uses
+  `serde` and `serde_json`. Third-party dependencies are allowed in these two crates only.
 - `crates/app` (`gameofme`): the Bevy 0.20 front end. It owns a `Simulation` in the `SimState`
   resource, steps it in `FixedUpdate` at 60 Hz (at most 2 steps per frame), and redraws one
   mesh from the core's arrays each frame. Modules: `simulation`, `render`, `camera`, `hud`.
   It contains no simulation logic: its only writes to the core are `step()` and replacing the
-  whole simulation on restart. Default setup is 1,000 particles, 6 colours, a 1600x900 world.
+  whole simulation on restart. `--rules PATH` loads a rule file; without it the app draws
+  random rules exactly as before. Default setup is 1,000 particles, 6 colours, a 1600x900 world.
   Measured grid step in that world: 1.1 ms at 1,000 particles, 4.7 ms at 2,000 and 35 ms at
   5,000 (a 60 Hz step has 16.7 ms), so the count could rise to about 2,000 to 3,000; raising
   it changes the picture and needs a person at the window.
@@ -93,6 +105,10 @@ Bevy changes its API between releases. Check signatures against the version in `
 ```bash
 cargo run -p gameofme                       # open the app window, seed 1
 cargo run -p gameofme -- 42                 # a specific seed
+cargo run -p gameofme -- 42 --rules rules/sample.toml   # the app with a rule file
+cargo run -q --release -p gameofme-runner -- rules/sample.toml   # metrics as JSON, 5 seeds, about 2.5 s
+cargo run -q --release -p gameofme-runner -- rules/sample.toml --seeds 1-3 --steps 500 --burn-in 300 --particles 300 --world 876x493   # quick: same density, about 15 times less work
+cargo run -q --release -p gameofme-runner -- rules/sample.toml --steps 0   # the spawn alone: the no-structure baseline
 cargo test                                  # whole workspace
 cargo test -p gameofme-sim                  # core only; fast, does not build Bevy
 cargo clippy --all-targets -- -D warnings
@@ -105,7 +121,10 @@ The window title shows the seed, particle count, fps and steps per second.
 
 The first build compiles Bevy and takes several minutes; later builds are incremental.
 Before reporting work as done, run the tests and clippy and state the actual result.
-Add the headless-runner command here when it exists.
+
+The runner's cost grows with the square of the particle count in a fixed world: 100,000
+particles take about 12.5 s per step. Keep to a few thousand, and shrink the world with the
+count to hold the density. `gameofme-run --help` lists the flags.
 
 ## Working with agents
 
@@ -140,3 +159,6 @@ When a new agent, hook, skill or workflow is added to the project, record it her
 - Hook `.claude/hooks/clippy-on-stop.sh` (Stop and SubagentStop): when a `.rs` file has
   uncommitted changes, runs clippy with `-D warnings` and sends failures back to the agent
   once. It also fires for read-only agents, which can only report what it says.
+- Permissions in `.claude/settings.json`: an allow-list for `cargo test`, `clippy`, `fmt`,
+  `check`, `build` and the core benchmark, so agents run them without a prompt.
+  Only the user changes this list; an agent that wants an entry asks.

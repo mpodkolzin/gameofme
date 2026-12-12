@@ -287,6 +287,7 @@ mod tests {
                 SimPlugin {
                     config: config(particles),
                     seed: 7,
+                    rules: None,
                 },
                 RenderPlugin,
             ));

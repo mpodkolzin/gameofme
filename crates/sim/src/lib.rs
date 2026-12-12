@@ -15,8 +15,9 @@
 //! fn run(seed: u64, steps: u32) -> Result<Simulation, SimError> {
 //!     let world = World::new(400.0, 300.0)?;
 //!     let mut rng = Rng::new(seed);
-//!     let particles = Particles::spawn_uniform(&world, 100, 6, &mut rng)?;
+//!     // Rules first, so the rule set for a seed does not depend on the particle count.
 //!     let rules = RuleSet::random(6, Params::default(), &mut rng)?;
+//!     let particles = Particles::spawn_uniform(&world, 100, 6, &mut rng)?;
 //!     let mut sim = Simulation::new(world, rules, particles, 1.0 / 60.0)?;
 //!     for _ in 0..steps {
 //!         sim.step();
@@ -37,6 +38,7 @@
 
 mod error;
 mod grid;
+mod metrics;
 mod neighbours;
 mod particles;
 mod rng;
@@ -47,6 +49,7 @@ mod world;
 
 pub use error::SimError;
 pub use grid::SpatialGrid;
+pub use metrics::{Metrics, MetricsConfig, measure, size_histogram};
 pub use neighbours::{AllPairs, NeighbourSearch};
 pub use particles::Particles;
 pub use rng::Rng;

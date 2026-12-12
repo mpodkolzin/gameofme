@@ -1,0 +1,9 @@
+[package]
+name = "gameofme-rules"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gameofme-sim = { path = "../sim" }
+serde = { version = "1", features = ["derive"] }
+toml = "1.2"

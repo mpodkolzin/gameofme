@@ -13,7 +13,7 @@ loose and get refined when they come up.
 | 1 | Simulation core | done |
 | 2 | Rendering | done |
 | 3 | Spatial hash | done |
-| 4 | Rule files, headless runner and metrics | next |
+| 4 | Rule files, headless runner and metrics | in progress |
 | 5 | Rule library | planned |
 | 6 | Interactive controls | planned |
 | 7 | Dynamic rules | planned |
@@ -124,7 +124,33 @@ a test oracle.
 - **Harness feature:** hooks. Run `cargo fmt` and clippy automatically after edits, so agents
   cannot forget.
 
-## 4. Rule files, headless runner and metrics
+## 4. Rule files, headless runner and metrics (built; window check pending)
+
+Design, measurements and verification results: `docs/design/04-rule-files-runner.md`. Built,
+verified and reviewed on 2026-12-11. It closes when a person has run the window checks in
+section 3 of the design: the app drawing a rule file has only been smoke-launched.
+
+Outcome of the carried-over bullets below: `SimError` names the field, value, row and column;
+rules from a file never share the spawn's RNG stream, and `Simulation::from_seed` is the one
+builder; `spawn_uniform` returns `TooManyParticles` instead of panicking; `World::new` and the
+timestep reject subnormals; reproducibility stays "same build and machine" (no `libm`).
+
+Left over, none of it urgent:
+
+- **Metric names.** `largest_cluster_fraction` is the largest connected group even when it is
+  below the minimum cluster size, and `mean_cluster_size` averages in zeros for samples with
+  no clusters. Rename or redefine before a fitness function depends on them (milestone 8/9).
+- **Cost.** `measure` is an all-pairs pass when the link radius is large against the world,
+  and the step is quadratic in particle count at a fixed world size. `--steps` is capped;
+  particles times steps is not.
+- **Loader.** A named pipe with no writer blocks in `open`. A hostile file under the 4 MiB
+  cap can use about 160 MB while parsing.
+- **App.** A non-UTF-8 argument panics; `--help` is reported as an unknown flag with the usage
+  line. No automated test shows that `main` passes the loaded rules to the plugin; only the
+  window does.
+- **Runner as a library.** `Report` keeps aggregates only, not the time series; a worker panic
+  propagates as a panic; a failed build of one seed does not stop the others early.
+- **Cluster defaults** rest on random rule sets at one density and one world shape.
 
 A file format for rule sets, a loader, and a command-line runner that steps a rule file for N
 steps over several seeds and prints metrics as JSON. First metrics: mean speed, kinetic
@@ -206,9 +232,18 @@ over generations. Decide between a fixed fitness function and novelty search.
 Defaults were set so work could continue. None has been confirmed by the user.
 
 - **Reproducibility.** Runs are identical on one build and machine only, not across machines.
-- **Matrix orientation.** `weight(subject, other)` is our own convention, not checked against
-  the reference project, so its matrices may read transposed.
+  Kept in milestone 4. If this must change, write a small `exp` in the core before milestone 5
+  records metric values; it alters every seed's state in the last bits.
+- **Run settings in rule files.** Not included; world size and particle count are runner
+  flags, echoed in the JSON. An optional `[run]` table could carry suggested settings.
+- **Same spawn with and without a rule file.** Left different: the random mode draws its
+  weights before spawning. Aligning them would change the default picture for every seed.
+- **Cluster definition.** All colours together, linked below `0.75 * r_repel`, at least 10
+  particles.
 - **Spawn colours.** Random per particle, so counts per colour vary slightly by seed.
 - **Overlapping particles.** Two at exactly the same point exert no force on each other.
 - **Rendering defaults.** No pause key yet, and dots at an edge are not repeated on the
   opposite side.
+
+Closed: **matrix orientation.** The architect read the reference project's force loop in
+milestone 4; its rows are the moved particle, the same as our `weight(subject, other)`.

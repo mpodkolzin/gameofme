@@ -1,0 +1,17 @@
+# Two colours that ignore each other: only the short-range repulsion acts.
+format = 1
+name = "still"
+description = "Two colours, zero matrix, default parameters."
+
+matrix = [
+    [0.0, 0.0],
+    [0.0, 0.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

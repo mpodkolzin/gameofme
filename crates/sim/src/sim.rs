@@ -1,6 +1,6 @@
 //! The simulation: a world, a rule set, the particles, and the fixed-timestep step.
 
-use crate::{NeighbourSearch, Particles, RuleSet, SimError, SpatialGrid, Vec2, World};
+use crate::{NeighbourSearch, Particles, Rng, RuleSet, SimError, SpatialGrid, Vec2, World};
 
 /// A running simulation. It owns its rule set and its timestep, so neither can vary from
 /// step to step by accident.
@@ -32,13 +32,36 @@ impl Simulation<SpatialGrid> {
     ) -> Result<Self, SimError> {
         Self::with_search(world, rules, particles, dt, SpatialGrid::new())
     }
+
+    /// Spawns `count` particles from `Rng::new(seed)` and builds the simulation.
+    ///
+    /// The result is the same, bit for bit, as [`Particles::spawn_uniform`] with
+    /// `rules.colours()` colours and a fresh `Rng::new(seed)`, followed by
+    /// [`Simulation::new`]. Nothing else draws from that generator.
+    ///
+    /// The timestep is checked before anything is allocated, so a bad `dt` returns
+    /// `InvalidTimestep` whatever `count` is. A `count` too large to reserve memory for
+    /// returns `TooManyParticles`.
+    pub fn from_seed(
+        world: World,
+        rules: RuleSet,
+        count: usize,
+        dt: f32,
+        seed: u64,
+    ) -> Result<Self, SimError> {
+        check_timestep(dt)?;
+        let mut rng = Rng::new(seed);
+        let particles = Particles::spawn_uniform(&world, count, rules.colours(), &mut rng)?;
+        Self::new(world, rules, particles, dt)
+    }
 }
 
 impl<N: NeighbourSearch> Simulation<N> {
     /// Builds a simulation with an explicit neighbour search.
     ///
-    /// Returns `InvalidTimestep` unless `dt` is finite and greater than zero, and
-    /// `ColourOutOfRange` unless every particle colour is below `rules.colours()`. Every
+    /// Returns `InvalidTimestep` unless `dt` is a normal number (so not NaN, infinite, zero
+    /// or subnormal) greater than zero, and `ColourOutOfRange` unless every particle colour
+    /// is below `rules.colours()`. The timestep is checked first. Every
     /// position is passed through `world.wrap`, so positions are in range from step 0.
     pub fn with_search(
         world: World,
@@ -47,9 +70,7 @@ impl<N: NeighbourSearch> Simulation<N> {
         dt: f32,
         search: N,
     ) -> Result<Self, SimError> {
-        if !(dt.is_finite() && dt > 0.0) {
-            return Err(SimError::InvalidTimestep);
-        }
+        check_timestep(dt)?;
         check_colours(&particles, &rules)?;
         for position in &mut particles.positions {
             *position = world.wrap(*position);
@@ -175,6 +196,15 @@ impl<N: NeighbourSearch> Simulation<N> {
     /// How many steps have been taken.
     pub fn step_count(&self) -> u64 {
         self.steps
+    }
+}
+
+/// Checks that the timestep is a normal number greater than zero.
+fn check_timestep(dt: f32) -> Result<(), SimError> {
+    if dt.is_normal() && dt > 0.0 {
+        Ok(())
+    } else {
+        Err(SimError::InvalidTimestep { value: dt })
     }
 }
 
@@ -372,7 +402,143 @@ mod tests {
                 Particles::default(),
                 dt,
             );
-            assert_eq!(result.err(), Some(SimError::InvalidTimestep), "dt = {dt}");
+            // The payload can be NaN, which is not equal to itself, so compare by bits.
+            assert!(
+                matches!(
+                    result,
+                    Err(SimError::InvalidTimestep { value }) if value.to_bits() == dt.to_bits()
+                ),
+                "dt = {dt}"
+            );
+        }
+    }
+
+    #[test]
+    fn construction_rejects_subnormal_timesteps_and_accepts_the_smallest_normal() {
+        let largest_subnormal = f32::from_bits(0x007F_FFFF);
+        assert!(largest_subnormal > 0.0 && !largest_subnormal.is_normal());
+        let build = |dt: f32| {
+            Simulation::new(
+                world(),
+                one_colour(0.0, Params::default()),
+                at_rest(vec![Vec2::new(1.0, 2.0)], vec![0]),
+                dt,
+            )
+        };
+        for dt in [f32::from_bits(1), 1e-40, largest_subnormal] {
+            let error = build(dt).err();
+            assert_eq!(
+                error,
+                Some(SimError::InvalidTimestep { value: dt }),
+                "dt = {dt:e}"
+            );
+        }
+        let message = build(f32::from_bits(1)).unwrap_err().to_string();
+        assert!(message.contains("1e-45"), "{message:?}");
+
+        let mut sim = build(f32::MIN_POSITIVE).unwrap();
+        assert_eq!(sim.dt(), f32::MIN_POSITIVE);
+        sim.step();
+        assert_eq!(sim.step_count(), 1);
+        assert!(sim.particles().positions()[0].is_finite());
+    }
+
+    #[test]
+    fn a_bad_timestep_is_reported_before_an_out_of_range_colour() {
+        let result = Simulation::new(
+            world(),
+            one_colour(0.0, Params::default()),
+            at_rest(vec![Vec2::ZERO], vec![7]),
+            0.0,
+        );
+        assert_eq!(result.err(), Some(SimError::InvalidTimestep { value: 0.0 }));
+    }
+
+    // --- from_seed ---
+
+    #[test]
+    fn from_seed_equals_spawn_then_new_bit_for_bit() {
+        let world = World::new(400.0, 300.0).unwrap();
+        for (seed, colours, count) in [(1, 6, 300), (42, 3, 257), (u64::MAX, 1, 50), (0, 256, 1)] {
+            let rules = RuleSet::random(colours, Params::default(), &mut Rng::new(99)).unwrap();
+
+            let mut rng = Rng::new(seed);
+            let particles = Particles::spawn_uniform(&world, count, colours, &mut rng).unwrap();
+            let mut by_hand = Simulation::new(world, rules.clone(), particles, DT).unwrap();
+            let mut built = Simulation::from_seed(world, rules.clone(), count, DT, seed).unwrap();
+
+            assert_eq!(built.world(), &world);
+            assert_eq!(built.rules(), &rules);
+            assert_eq!(built.dt().to_bits(), DT.to_bits());
+            assert_eq!(built.step_count(), 0);
+            assert_eq!(built.particles().len(), count);
+            for steps in [0, 25] {
+                for _ in 0..steps {
+                    built.step();
+                    by_hand.step();
+                }
+                assert_same_bits(built.particles(), by_hand.particles());
+            }
+        }
+    }
+
+    /// Compares by bit pattern, which `==` does not: it treats `0.0` and `-0.0` as equal.
+    fn assert_same_bits(a: &Particles, b: &Particles) {
+        let bits = |v: &[Vec2]| -> Vec<(u32, u32)> {
+            v.iter().map(|p| (p.x.to_bits(), p.y.to_bits())).collect()
+        };
+        assert_eq!(bits(a.positions()), bits(b.positions()));
+        assert_eq!(bits(a.velocities()), bits(b.velocities()));
+        assert_eq!(a.colours(), b.colours());
+    }
+
+    #[test]
+    fn from_seed_depends_on_the_seed() {
+        let rules = one_colour(0.5, Params::default());
+        let a = Simulation::from_seed(world(), rules.clone(), 100, DT, 1).unwrap();
+        let b = Simulation::from_seed(world(), rules.clone(), 100, DT, 1).unwrap();
+        let c = Simulation::from_seed(world(), rules, 100, DT, 2).unwrap();
+        assert_eq!(a.particles(), b.particles());
+        assert_ne!(a.particles(), c.particles());
+    }
+
+    #[test]
+    fn from_seed_with_no_particles_is_empty() {
+        let sim =
+            Simulation::from_seed(world(), one_colour(0.5, Params::default()), 0, DT, 1).unwrap();
+        assert!(sim.particles().is_empty());
+    }
+
+    #[test]
+    fn from_seed_rejects_a_bad_timestep_before_allocating() {
+        // With a count this large, spawning fails. Getting `InvalidTimestep` and not
+        // `TooManyParticles` shows the timestep was checked first.
+        for dt in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::from_bits(1), 1e-40] {
+            for count in [0, 10, usize::MAX] {
+                let result = Simulation::from_seed(
+                    world(),
+                    one_colour(0.0, Params::default()),
+                    count,
+                    dt,
+                    1,
+                );
+                assert!(
+                    matches!(
+                        result,
+                        Err(SimError::InvalidTimestep { value }) if value.to_bits() == dt.to_bits()
+                    ),
+                    "dt = {dt:e}, count = {count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn from_seed_rejects_an_absurd_count_without_panicking() {
+        for count in [usize::MAX, usize::MAX / 8] {
+            let result =
+                Simulation::from_seed(world(), one_colour(0.0, Params::default()), count, DT, 1);
+            assert_eq!(result.err(), Some(SimError::TooManyParticles { count }));
         }
     }
 

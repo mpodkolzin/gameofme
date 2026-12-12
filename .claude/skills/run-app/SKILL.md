@@ -13,7 +13,11 @@ core's particles.
 ```bash
 cargo run -p gameofme            # seed 1
 cargo run -p gameofme -- 42      # a specific seed
+cargo run -p gameofme -- 42 --rules rules/sample.toml   # a rule file; R keeps it
 ```
+
+A rule file that cannot be loaded prints one `error:` line and exits with code 1 before any
+window opens.
 
 The first build compiles Bevy and takes several minutes. The window title shows the seed, the
 particle count, frames per second and simulation steps per second.
@@ -38,15 +42,16 @@ background. Write it to the session scratchpad, not the repository:
 
 ```bash
 #!/bin/sh
-# smoke.sh <repo> <log> [seed]
-cd "$1" || exit 2
+# smoke.sh <repo> <log> [app arguments...]   e.g. smoke.sh . app.log 1 --rules rules/sample.toml
+REPO="$1"; LOG="$2"; shift 2
+cd "$REPO" || exit 2
 cargo build -p gameofme || exit 2
-./target/debug/gameofme $3 > "$2" 2>&1 &
+./target/debug/gameofme "$@" > "$LOG" 2>&1 &
 APP=$!
 sleep 15
 if kill -0 $APP 2>/dev/null; then echo "alive after 15s"; else echo "DIED EARLY"; fi
 kill $APP; wait $APP; echo "exit status $?"
-echo "suspicious lines: $(grep -ciE 'panic|error|warn' "$2")"
+echo "suspicious lines: $(grep -ciE 'panic|error|warn' "$LOG")"
 ```
 
 Expected output: `alive after 15s`, `exit status 143` (the status of a process ended by this
@@ -57,4 +62,5 @@ nothing about the seed, the frame rate or the step rate.
 A clean run shows the app did not crash. It does not show that the picture is right. When a
 change affects what is drawn or how input feels, say that a person must look, and tell them
 exactly what to look for. The human checklist for the rendering milestone is in
-`docs/design/02-rendering.md`, section 3.2.
+`docs/design/02-rendering.md`, section 3.2; the one for rule files is in
+`docs/design/04-rule-files-runner.md`, section 3.
