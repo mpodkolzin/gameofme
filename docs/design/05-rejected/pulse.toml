@@ -1,0 +1,25 @@
+# gameofme rule file. Format reference: rules/README.md
+# Exploratory probe, not a library entry.
+format = 1
+name = "pulse"
+description = """
+A few dense balls of colour 1 lurch through a thin sea of colour 0: each ball surges, is
+blocked and crowded by the sea, stalls, then breaks out again in another direction.
+Colour 0 repels itself, so it fills the world and the balls are never out of its reach; it is
+weakly drawn to colour 1. Colour 1 clings to itself and flees colour 0. Long reach makes each
+ball move as one body, so its stop-and-go shows in the mean speed.
+"""
+
+# matrix[subject][other]: row 0 is the sea (hunters), row 1 the balls (prey).
+matrix = [
+    [-0.2,  0.3],
+    [-1.0,  1.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 150.0
+r_attract = 300.0
+force_strength = 0.3
+friction = 1.0
+max_speed = 200.0

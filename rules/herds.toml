@@ -1,0 +1,28 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "herds"
+description = """
+Mixed-colour groups that hold together and travel across the world, shedding and picking up
+members when they meet, with a thin scatter of strays between them.
+Six colours in a one-way chain: each is drawn to the next colour and weakly to its own kind,
+and ignores the rest. The followed colour does not respond, so every group is pulled forward.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+matrix = [
+    [0.15, 0.6,  0.0,  0.0,  0.0,  0.0 ],
+    [0.0,  0.15, 0.6,  0.0,  0.0,  0.0 ],
+    [0.0,  0.0,  0.15, 0.6,  0.0,  0.0 ],
+    [0.0,  0.0,  0.0,  0.15, 0.6,  0.0 ],
+    [0.0,  0.0,  0.0,  0.0,  0.15, 0.6 ],
+    [0.6,  0.0,  0.0,  0.0,  0.0,  0.15],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 85.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

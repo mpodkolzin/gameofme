@@ -16,13 +16,13 @@ why it fits, so the session doubles as a lesson.
 
 ## Current state
 
-Milestones 1 to 3 are done: the simulation core is tested, the app draws it, and neighbour
-search uses a spatial grid. Milestone 4 (rule files, headless runner and metrics) is built,
-verified and reviewed; it stays open until a person runs the window checks in
-`docs/design/04-rule-files-runner.md` section 3, because the app can now draw a rule file and
-nobody has seen that. A person last confirmed the picture and the controls at the window on
-2026-12-10, before the grid and before rule files. Agents cannot see the window, so any change
-to what is drawn needs a person to look again. Update this section as milestones land.
+Milestones 1 to 4 are done: the simulation core is tested, the app draws it, neighbour search
+uses a spatial grid, and rule files load in the app and in a headless runner that reports
+metrics. Milestone 5 (the rule library) is next. A person last looked at the window on
+2026-12-12 and confirmed that the app draws a rule file (three colours for `rules/sample.toml`,
+kept across `R`, and `still.toml` coming to rest); the full controls checklist was last run on
+2026-12-10. Agents cannot see the window, so any change to what is drawn needs a person to look
+again. Update this section as milestones land.
 
 - `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
   `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour

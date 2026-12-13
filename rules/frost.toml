@@ -1,0 +1,28 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "frost"
+description = """
+Everything repels: the particles push apart, spread into an even mixed-colour
+lattice that fills the world, and come to rest. A few slow rearrangements linger
+where the lattice has defects, then those stop too.
+Every weight is -1, so no pair attracts and colour makes no difference to the motion.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+matrix = [
+    [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0],
+    [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0],
+    [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0],
+    [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0],
+    [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0],
+    [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

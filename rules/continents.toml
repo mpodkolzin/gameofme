@@ -1,0 +1,29 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "continents"
+description = """
+The scattered particles gather into a handful of large, dense bodies that hold nearly
+everything, and then stop. Every weight is positive and the matrix is symmetric, so nothing
+chases anything, and the long reach lets each body sweep up all that lies in a wide circle.
+A colour is drawn most to itself and less to colours farther round the ring of six.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Weight by distance round the colour ring: 0 -> 1.0, 1 -> 0.6, 2 -> 0.3, 3 -> 0.1.
+matrix = [
+    [1.0, 0.6, 0.3, 0.1, 0.3, 0.6],
+    [0.6, 1.0, 0.6, 0.3, 0.1, 0.3],
+    [0.3, 0.6, 1.0, 0.6, 0.3, 0.1],
+    [0.1, 0.3, 0.6, 1.0, 0.6, 0.3],
+    [0.3, 0.1, 0.3, 0.6, 1.0, 0.6],
+    [0.6, 0.3, 0.1, 0.3, 0.6, 1.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 100.0
+r_attract = 300.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

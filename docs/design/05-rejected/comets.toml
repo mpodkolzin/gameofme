@@ -1,0 +1,27 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "comets"
+description = """
+Small dense bodies of two or three colours that streak across the world, swerve, collide and merge.
+Three colours in a cycle: each clumps with its own kind, is drawn hard to the next colour and only
+faintly to the previous one, so a clump presses into the clump it follows and shoves it along.
+Low friction and a strong force keep the bodies fast; the speed cap is set far above them.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Diagonal 0.5: a colour clumps with itself. 0.6 toward the next colour (index + 1, wrapping),
+# 0.1 toward the previous one: the unequal pair is what drives a body.
+matrix = [
+    [0.5, 0.6, 0.1],
+    [0.1, 0.5, 0.6],
+    [0.6, 0.1, 0.5],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 250.0
+friction = 0.5
+max_speed = 1000.0

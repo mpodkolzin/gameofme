@@ -1,0 +1,28 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "drifters"
+description = """
+Slow, loose pursuit: colours trail each other in unhurried, short-lived groups that form, wander a
+little and dissolve, while most particles stay scattered. Six colours in a ring: each is drawn to
+the next, backs away from the previous and holds together weakly with its own kind; a faint push
+from the other three colours keeps groups from growing, and heavy friction keeps the chase at a walk.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+matrix = [
+    [ 0.35,  0.80, -0.10, -0.10, -0.10, -0.60],
+    [-0.60,  0.35,  0.80, -0.10, -0.10, -0.10],
+    [-0.10, -0.60,  0.35,  0.80, -0.10, -0.10],
+    [-0.10, -0.10, -0.60,  0.35,  0.80, -0.10],
+    [-0.10, -0.10, -0.10, -0.60,  0.35,  0.80],
+    [ 0.80, -0.10, -0.10, -0.10, -0.60,  0.35],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 9.0
+max_speed = 200.0

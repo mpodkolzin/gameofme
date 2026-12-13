@@ -4,6 +4,13 @@ A rule file is one rule set: an interaction matrix and the six shared parameters
 and a description. Files are TOML. They are read and written by `crates/rules`
 (`gameofme_rules::load`, `parse` and `to_toml`).
 
+This directory is also the rule library, and [`LIBRARY.md`](LIBRARY.md) is its index: one
+section per entry with its behaviour, its tested metric ranges, measured figures and what a
+person should look for in the app. The naming rule: an entry is the file `rules/<slug>.toml`,
+with the slug in lower case with hyphens, and its `name` is equal to the slug. `sample.toml`
+is the format sample and not an entry. Tests in `crates/runner/tests/rule_library.rs` check
+the names, and that the index has exactly one `## <slug>` heading per entry.
+
 ## Example
 
 A complete file (`rules/sample.toml`):

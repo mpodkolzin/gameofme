@@ -1,0 +1,27 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "crawlers"
+description = """
+Nearly every particle sits in a small mixed-colour clump, and the clumps creep slowly
+across the world, now and then meeting and merging into a larger one.
+Every weight is positive, so all colours hold together; each colour is drawn more
+strongly to the next colour than to the previous one, and that small imbalance is the motor.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Self 0.3, next colour 0.6, previous colour 0.2: a symmetric pull of 0.4 between
+# different colours, plus a one-way part of 0.2 around the cycle 0 -> 1 -> 2 -> 0.
+matrix = [
+    [0.3, 0.6, 0.2],
+    [0.2, 0.3, 0.6],
+    [0.6, 0.2, 0.3],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 1.5
+max_speed = 200.0

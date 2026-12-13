@@ -1,0 +1,29 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "archipelago"
+description = """
+Small mixed islands of the first three colours sit still in an evenly spread sea of the other three.
+Colours 0 to 2 (land) attract themselves and each other, so they condense where they spawn.
+Colours 3 to 5 (sea) are repelled by every colour and never gather; land is also pushed off by
+sea, which keeps a clear shore around each island. No pair is asymmetric enough to chase, so all comes to rest.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Rows 0-2 are land, rows 3-5 are sea.
+matrix = [
+    [ 0.8,  0.8,  0.8, -0.5, -0.5, -0.5],
+    [ 0.8,  0.8,  0.8, -0.5, -0.5, -0.5],
+    [ 0.8,  0.8,  0.8, -0.5, -0.5, -0.5],
+    [-0.8, -0.8, -0.8, -0.8, -0.8, -0.8],
+    [-0.8, -0.8, -0.8, -0.8, -0.8, -0.8],
+    [-0.8, -0.8, -0.8, -0.8, -0.8, -0.8],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 100.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

@@ -1,0 +1,30 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "droplets"
+description = """
+Many small round clumps, each a mixture of all six colours, condense out of the scatter in the
+first moments and then sit still, evenly spaced, with empty gaps between them.
+Every colour attracts every other, so nothing is pushed apart, and the matrix is symmetric, so
+no colour chases another: motion only runs down until friction stops it. Unlike colours pull
+harder than like ones, which keeps each clump mixed. The short reach decides how many there are.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Symmetric on purpose: an uneven pair (w[a][b] != w[b][a]) makes the clumps drift and merge.
+matrix = [
+    [0.6, 1.0, 1.0, 1.0, 1.0, 1.0],
+    [1.0, 0.6, 1.0, 1.0, 1.0, 1.0],
+    [1.0, 1.0, 0.6, 1.0, 1.0, 1.0],
+    [1.0, 1.0, 1.0, 0.6, 1.0, 1.0],
+    [1.0, 1.0, 1.0, 1.0, 0.6, 1.0],
+    [1.0, 1.0, 1.0, 1.0, 1.0, 0.6],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0

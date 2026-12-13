@@ -13,8 +13,8 @@ loose and get refined when they come up.
 | 1 | Simulation core | done |
 | 2 | Rendering | done |
 | 3 | Spatial hash | done |
-| 4 | Rule files, headless runner and metrics | in progress |
-| 5 | Rule library | planned |
+| 4 | Rule files, headless runner and metrics | done |
+| 5 | Rule library | in progress |
 | 6 | Interactive controls | planned |
 | 7 | Dynamic rules | planned |
 | 8 | Adaptive rules | planned |
@@ -124,11 +124,13 @@ a test oracle.
 - **Harness feature:** hooks. Run `cargo fmt` and clippy automatically after edits, so agents
   cannot forget.
 
-## 4. Rule files, headless runner and metrics (built; window check pending)
+## 4. Rule files, headless runner and metrics (done)
 
 Design, measurements and verification results: `docs/design/04-rule-files-runner.md`. Built,
-verified and reviewed on 2026-12-11. It closes when a person has run the window checks in
-section 3 of the design: the app drawing a rule file has only been smoke-launched.
+verified and reviewed on 2026-12-11. Closed on 2026-12-12: a person confirmed at the window
+that `rules/sample.toml` draws exactly three colours, that `R` keeps the file's rules on the
+next seed, and that `still.toml` draws two colours coming to rest. The step rate with a rule
+file was not reported.
 
 Outcome of the carried-over bullets below: `SimError` names the field, value, row and column;
 rules from a file never share the spawn's RNG stream, and `Simulation::from_seed` is the one
@@ -172,7 +174,51 @@ energy, cluster count, cluster size distribution.
 - **Harness feature:** permissions. Allow-list the runner and the cargo commands so agents
   work without prompts.
 
-## 5. Rule library
+## 5. Rule library (built; verification, review and window check pending)
+
+Design: `docs/design/05-rule-library.md`. Index of entries and figures: `rules/LIBRARY.md`.
+Built on 2026-12-12: nine entries in `rules/` (`frost`, `droplets`, `continents`,
+`archipelago`, `hot-gas`, `chasers`, `herds`, `drifters`, `boil`), each with a box of metric
+ranges in `crates/runner/tests/rule_library.rs`. The implementer's full-size run passed for all
+nine on seeds 1-8 (steps 2,000 and 8,000) and on held-out seeds 101-108. Three targets did not
+make it (`crawlers`, `comets`, and the `pulse` oscillation probe); their files and the
+designers' notes are in `docs/design/05-rejected/`.
+
+To do before this milestone closes:
+
+- **Verify (verifier agent, design section 4).** Nothing below has been checked by anyone but
+  the author of the code or the rule file.
+  - Re-run the fast tests, the full-size tests (`cargo test --release -p gameofme-runner
+    --test rule_library -- --ignored --nocapture`, about 10 minutes), the whole workspace's
+    tests, clippy and fmt, and compare the printed rows with `rules/LIBRARY.md`.
+  - Each entry on a third seed set (for example 201-208) and at 20,000 steps on four seeds:
+    does any leave its box or fail the drift rule?
+  - `boil`: its lowest held-out seed is 0.017 above the clustered-fraction floor of 0.35.
+  - `herds`: its designer found a late runaway into one fast train one step away in self
+    weight or reach. Check 20,000 steps and beyond.
+  - Nudge one weight of each entry by 0.05 and report which entries sit on a knife edge.
+  - Mutate the box table (swap two boxes, widen one into another), add a stray file to
+    `rules/`, empty a description: each must fail a fast test.
+  - The drift rule (rule 5) and the speed-cap check on held-out seeds were added after the
+    design; mutate each and confirm a test fails. Rule 5 has no ratio for `continents` and
+    `frost` (at rest, fewer than 5 clusters).
+  - The "Targets not in the library" figures in `rules/LIBRARY.md` were not re-measured.
+  - Give every command a timeout; a mutation that removes a limit can run for hours.
+- **Review (reviewer agent)** the whole diff cold.
+- **Window (a person).** Open each of the nine entries; the checklist and commands are in
+  `rules/LIBRARY.md`. In particular: do `herds` and `boil` look like different behaviours
+  (they differ by one weight); is a `continents` body a landmass or a dot, and does the app
+  hold 60 steps a second with it; are `droplets` clumps colour-mixed; does `archipelago` keep
+  sea out of its islands. No description claim about colour, direction or group lifetime is
+  measured.
+- **Documents.** Design section 8 (results) and an amendment to section 2.2 for rule 5 and
+  the held-out speed cap; the `pulse` line in `rules/LIBRARY.md` (still "result pending");
+  `CLAUDE.md`; `.claude/agents/rule-designer.md` (the three named runs, the held-out seeds,
+  the drift ratio, and that the 300-particle search under-reads clustering).
+- **Metric gaps to record for later milestones:** colour segregation, direction of motion,
+  cluster lifetime, cluster extent, fraction of particles at the speed cap, and any figure
+  from the time series (the `pulse` probe could not certify oscillation without one).
+
 
 A collection of original rule sets, each with a short description of the behaviour it produces
 and the metrics that characterise it.

@@ -1,0 +1,29 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "chasers"
+description = """
+Six colours in a ring of pursuit: loose bands of one colour stream after the next colour
+and scatter as the colour behind catches up, so groups form and dissolve without settling.
+Each colour is strongly drawn to the next colour in the cycle, pushed away by the previous
+one, weakly drawn to its own kind and indifferent to the other three; friction is a little low.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Row i: 0.25 to itself, 0.9 to colour i+1 (its prey), -0.5 to colour i-1 (its hunter).
+matrix = [
+    [ 0.25,  0.9,   0.0,   0.0,   0.0,  -0.5 ],
+    [-0.5,   0.25,  0.9,   0.0,   0.0,   0.0 ],
+    [ 0.0,  -0.5,   0.25,  0.9,   0.0,   0.0 ],
+    [ 0.0,   0.0,  -0.5,   0.25,  0.9,   0.0 ],
+    [ 0.0,   0.0,   0.0,  -0.5,   0.25,  0.9 ],
+    [ 0.9,   0.0,   0.0,   0.0,  -0.5,   0.25],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 1.7
+max_speed = 200.0

@@ -1,0 +1,31 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "boil"
+description = """
+A restless field: small mixed-colour groups gather, run a short way as trains, shed members
+and dissolve, while about as many particles again stream loose between them.
+Each colour is drawn strongly to the next one round a one-way ring and weakly to itself, which
+builds the trains; it also backs away a little from the colour that follows it, which keeps
+pulling them apart.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Diagonal 0.15: weak self-cohesion. One step ahead 0.6: follow the next colour.
+# One step behind -0.18: back away from the follower. Everything else 0.
+matrix = [
+    [ 0.15,  0.6,   0.0,   0.0,   0.0,  -0.18],
+    [-0.18,  0.15,  0.6,   0.0,   0.0,   0.0 ],
+    [ 0.0,  -0.18,  0.15,  0.6,   0.0,   0.0 ],
+    [ 0.0,   0.0,  -0.18,  0.15,  0.6,   0.0 ],
+    [ 0.0,   0.0,   0.0,  -0.18,  0.15,  0.6 ],
+    [ 0.6,   0.0,   0.0,   0.0,  -0.18,  0.15],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 85.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
