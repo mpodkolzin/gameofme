@@ -19,7 +19,10 @@
 //!   standard and late runs.
 //!
 //! The fast tests run in every `cargo test`. The full-size tests step every entry at the
-//! runner's defaults and take minutes of all cores, so they are ignored by default:
+//! runner's defaults and take minutes of all cores, so they are ignored by default. Every
+//! stability check is a function of figures ([`Figures`]) and not of a run, and [`check_run`]
+//! is the one place that applies rules 1 to 4 to a run, so the fast tests feed the checks
+//! made-up figures on each side of every limit. The full-size tests add only the running:
 //!
 //! ```text
 //! cargo test --release -p gameofme-runner --test rule_library -- --ignored --nocapture
@@ -226,6 +229,92 @@ fn every_rule_file_loads_and_is_named_after_its_file() {
     fail_if_any("rule files", &failures);
 }
 
+/// The two documents `rules/` holds beside the rule files.
+const DOCUMENTS: [&str; 2] = ["README.md", "LIBRARY.md"];
+
+/// Checks a listing of `rules/` for anything that does not belong there. An entry of the
+/// listing is a name and whether it is a file. What belongs: `<stem>.toml` for each of
+/// `stems`, as a file and with the extension in lower case, and the two [`DOCUMENTS`].
+/// Anything else is a failure: a subdirectory, a file of another kind, a `.TOML`.
+///
+/// A hidden name (a leading dot) is passed over, as [`rule_file_stems`] passes it over,
+/// unless its extension is `toml`; then it is a rule file nobody listed, and fails.
+fn directory_failures(listing: &[(String, bool)], stems: &[&str]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (name, is_file) in listing {
+        let extension_is_toml = Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension == "toml");
+        if name.starts_with('.') && !extension_is_toml {
+            continue;
+        }
+        if !is_file {
+            failures.push(format!("{name}: not a file"));
+        } else if let Some(stem) = name.strip_suffix(".toml") {
+            if !stems.contains(&stem) {
+                failures.push(format!(
+                    "{name}: a rule file with no row in TARGETS (and not {SAMPLE:?})"
+                ));
+            }
+        } else if !DOCUMENTS.contains(&name.as_str()) {
+            failures.push(format!(
+                "{name}: neither a `.toml` rule file nor one of {DOCUMENTS:?}"
+            ));
+        }
+    }
+    failures.sort();
+    failures
+}
+
+#[test]
+fn the_directory_check_rejects_strays() {
+    let stems = ["frost", "sample"];
+    let listing = |names: &[(&str, bool)]| -> Vec<(String, bool)> {
+        names
+            .iter()
+            .map(|&(name, is_file)| (name.to_owned(), is_file))
+            .collect()
+    };
+    let good = listing(&[
+        ("frost.toml", true),
+        ("sample.toml", true),
+        ("README.md", true),
+        ("LIBRARY.md", true),
+        (".DS_Store", true),
+        (".cache", false),
+    ]);
+    assert_eq!(directory_failures(&good, &stems), Vec::<String>::new());
+
+    let strays = listing(&[
+        ("frost.toml", true),
+        ("notes.txt", true),
+        ("stray.TOML", true),
+        ("frost.Toml", true),
+        ("sub", false),
+        ("herds.toml", false),
+        ("stray.toml", true),
+        (".hidden.toml", true),
+        ("readme.md", true),
+        ("LIBRARY.md.bak", true),
+        ("frost", true),
+    ]);
+    assert_eq!(
+        directory_failures(&strays, &stems),
+        [
+            ".hidden.toml: a rule file with no row in TARGETS (and not \"sample\")",
+            "LIBRARY.md.bak: neither a `.toml` rule file nor one of [\"README.md\", \"LIBRARY.md\"]",
+            "frost.Toml: neither a `.toml` rule file nor one of [\"README.md\", \"LIBRARY.md\"]",
+            "frost: neither a `.toml` rule file nor one of [\"README.md\", \"LIBRARY.md\"]",
+            "herds.toml: not a file",
+            "notes.txt: neither a `.toml` rule file nor one of [\"README.md\", \"LIBRARY.md\"]",
+            "readme.md: neither a `.toml` rule file nor one of [\"README.md\", \"LIBRARY.md\"]",
+            "stray.TOML: neither a `.toml` rule file nor one of [\"README.md\", \"LIBRARY.md\"]",
+            "stray.toml: a rule file with no row in TARGETS (and not \"sample\")",
+            "sub: not a file",
+        ]
+    );
+}
+
 #[test]
 fn the_directory_and_the_table_agree() {
     let mut expected: Vec<String> = TARGETS
@@ -234,6 +323,22 @@ fn the_directory_and_the_table_agree() {
         .chain([SAMPLE.to_owned()])
         .collect();
     expected.sort();
+
+    // Nothing in `rules/` but the rule files of the table, the sample and the two documents.
+    let dir = rules_dir();
+    let listing: Vec<(String, bool)> = fs::read_dir(&dir)
+        .unwrap_or_else(|error| panic!("cannot list {}: {error}", dir.display()))
+        .map(|entry| {
+            let entry = entry.expect("a readable directory entry");
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path().is_file(),
+            )
+        })
+        .collect();
+    let stems: Vec<&str> = expected.iter().map(String::as_str).collect();
+    fail_if_any("rules/", &directory_failures(&listing, &stems));
+
     // Sorted lists, not sets: a slug listed twice in the table fails here too.
     assert_eq!(
         rule_file_stems(),
@@ -641,6 +746,29 @@ fn run_spec(file: &RuleFile, spec: &RunSpec) -> Result<Report, String> {
     run(&file.rules, &settings).map_err(|error| error.to_string())
 }
 
+/// The figures of one run that the stability rules read: the spread across seeds of each box
+/// metric. The checks below take these and not a [`Report`], so the fast tests can feed them
+/// made-up numbers.
+#[derive(Debug, Clone, Copy)]
+struct Figures {
+    /// `summary.mean_speed`.
+    speed: Spread,
+    /// `summary.clustered_fraction`.
+    clustered: Spread,
+    /// `summary.cluster_count`.
+    clusters: Spread,
+}
+
+impl Figures {
+    fn of(report: &Report) -> Self {
+        Self {
+            speed: report.summary.mean_speed,
+            clustered: report.summary.clustered_fraction,
+            clusters: report.summary.cluster_count,
+        }
+    }
+}
+
 /// Appends one line per bound a metric breaks. A NaN is outside every range.
 fn check_range(
     failures: &mut Vec<String>,
@@ -666,24 +794,18 @@ fn check_range(
 }
 
 /// Rule 1 of section 2.2: every seed's run mean is inside the box.
-fn check_in_box(failures: &mut Vec<String>, target: &Target, run_name: &str, report: &Report) {
-    let summary = &report.summary;
+fn check_in_box(failures: &mut Vec<String>, target: &Target, run_name: &str, figures: &Figures) {
     for (metric, spread, bounds) in [
-        ("mean_speed", &summary.mean_speed, target.speed),
-        (
-            "clustered_fraction",
-            &summary.clustered_fraction,
-            target.clustered,
-        ),
-        ("cluster_count", &summary.cluster_count, target.clusters),
+        ("mean_speed", &figures.speed, target.speed),
+        ("clustered_fraction", &figures.clustered, target.clustered),
+        ("cluster_count", &figures.clusters, target.clusters),
     ] {
         check_range(failures, target.slug, run_name, metric, spread, bounds);
     }
 }
 
 /// Rule 2 of section 2.2: speed differs little between seeds, unless the entry is at rest.
-fn check_speed_spread(failures: &mut Vec<String>, slug: &str, run_name: &str, report: &Report) {
-    let speed = &report.summary.mean_speed;
+fn check_speed_spread(failures: &mut Vec<String>, slug: &str, run_name: &str, speed: &Spread) {
     let limit = MAX_SPEED_SPREAD * speed.mean;
     let steady = speed.std <= limit;
     let at_rest = speed.max <= REST_SPEED;
@@ -696,24 +818,29 @@ fn check_speed_spread(failures: &mut Vec<String>, slug: &str, run_name: &str, re
     }
 }
 
-/// Rule 3 of section 2.2: the speed is set by the rules and not by the clamp.
-fn check_speed_cap(failures: &mut Vec<String>, file: &RuleFile, run_name: &str, report: &Report) {
-    let max_speed = f64::from(file.rules.params().max_speed);
+/// Rule 3 of section 2.2: the speed is set by the rules and not by the clamp. `max_speed` is
+/// the file's.
+fn check_speed_cap(
+    failures: &mut Vec<String>,
+    slug: &str,
+    run_name: &str,
+    max_speed: f64,
+    speed: &Spread,
+) {
     let limit = MAX_SHARE_OF_SPEED_CAP * max_speed;
-    let fastest = report.summary.mean_speed.max;
+    let fastest = speed.max;
     let below_cap = fastest <= limit;
     if !below_cap {
         failures.push(format!(
-            "{} | {run_name} | mean_speed.max = {fastest} | at most {MAX_SHARE_OF_SPEED_CAP} * \
-             max_speed = {limit}",
-            file.name
+            "{slug} | {run_name} | mean_speed.max = {fastest} | at most \
+             {MAX_SHARE_OF_SPEED_CAP} * max_speed = {limit}"
         ));
     }
 }
 
 /// Rule 4 of section 2.2: the spawn alone does not read as clustered.
-fn check_spawn(failures: &mut Vec<String>, slug: &str, run_name: &str, report: &Report) {
-    let clustered = report.summary.clustered_fraction.max;
+fn check_spawn(failures: &mut Vec<String>, slug: &str, run_name: &str, clustered: &Spread) {
+    let clustered = clustered.max;
     let unclustered = clustered <= MAX_SPAWN_CLUSTERED;
     if !unclustered {
         failures.push(format!(
@@ -725,15 +852,14 @@ fn check_spawn(failures: &mut Vec<String>, slug: &str, run_name: &str, report: &
 
 /// Rule 5 (see the header): no drift between the standard and the late run. Returns the
 /// ratios for the drift table.
-fn check_drift(failures: &mut Vec<String>, slug: &str, standard: &Report, late: &Report) -> Drift {
-    let speeds = (
-        standard.summary.mean_speed.mean,
-        late.summary.mean_speed.mean,
-    );
-    let counts = (
-        standard.summary.cluster_count.mean,
-        late.summary.cluster_count.mean,
-    );
+fn check_drift(
+    failures: &mut Vec<String>,
+    slug: &str,
+    standard: &Figures,
+    late: &Figures,
+) -> Drift {
+    let speeds = (standard.speed.mean, late.speed.mean);
+    let counts = (standard.clusters.mean, late.clusters.mean);
     let ratios = drift(speeds.0, speeds.1, counts.0, counts.1);
     for (metric, ratio, (before, after)) in [
         ("mean_speed", ratios.speed, speeds),
@@ -749,6 +875,25 @@ fn check_drift(failures: &mut Vec<String>, slug: &str, standard: &Report, late: 
         }
     }
     ratios
+}
+
+/// Rules 1 to 4 for one run of one entry, the only place they are applied: the spawn run
+/// (no steps) answers to rule 4 alone, and every stepped run (standard, late and held-out)
+/// to rules 1, 2 and 3. `max_speed` is the file's.
+fn check_run(
+    failures: &mut Vec<String>,
+    target: &Target,
+    max_speed: f64,
+    spec: &RunSpec,
+    figures: &Figures,
+) {
+    if spec.steps == 0 {
+        check_spawn(failures, target.slug, spec.name, &figures.clustered);
+    } else {
+        check_in_box(failures, target, spec.name, figures);
+        check_speed_spread(failures, target.slug, spec.name, &figures.speed);
+        check_speed_cap(failures, target.slug, spec.name, max_speed, &figures.speed);
+    }
 }
 
 const DRIFT_TABLE_HEADER: &str = "\
@@ -787,15 +932,11 @@ fn table_row(slug: &str, run_name: &str, report: &Report) -> String {
 }
 
 /// Runs every entry through `specs`, one run at a time, prints the table of figures and
-/// panics with every failure collected by `check`.
+/// panics with every failure [`check_run`] collects.
 ///
 /// When `specs` holds both the standard and the late run, rule 5 is checked between them and
 /// a second table of its ratios is printed.
-fn run_library(
-    title: &str,
-    specs: &[&RunSpec],
-    check: impl Fn(&mut Vec<String>, &Target, &RuleFile, &RunSpec, &Report),
-) {
+fn run_library(title: &str, specs: &[&RunSpec]) {
     let _turn = FULL_SIZE.lock().unwrap_or_else(PoisonError::into_inner);
 
     let mut failures = Vec::new();
@@ -814,6 +955,7 @@ fn run_library(
                 continue;
             }
         };
+        let max_speed = f64::from(file.rules.params().max_speed);
         let mut standard = None;
         let mut late = None;
         for spec in specs {
@@ -825,11 +967,12 @@ fn run_library(
                 Ok(report) => {
                     write!(table, "\n{}", table_row(target.slug, spec.name, &report))
                         .expect("writing to a String");
-                    check(&mut failures, target, &file, spec, &report);
+                    let figures = Figures::of(&report);
+                    check_run(&mut failures, target, max_speed, spec, &figures);
                     if spec.name == STANDARD.name {
-                        standard = Some(report);
+                        standard = Some(figures);
                     } else if spec.name == LATE.name {
-                        late = Some(report);
+                        late = Some(figures);
                     }
                 }
                 Err(error) => failures.push(format!(
@@ -869,28 +1012,416 @@ fn entries_stay_in_their_boxes() {
     run_library(
         "Spawn, standard and late runs (seeds 1-8)",
         &[&SPAWN, &STANDARD, &LATE],
-        |failures, target, file, spec, report| {
-            if spec.steps == 0 {
-                check_spawn(failures, target.slug, spec.name, report);
-            } else {
-                check_in_box(failures, target, spec.name, report);
-                check_speed_spread(failures, target.slug, spec.name, report);
-                check_speed_cap(failures, file, spec.name, report);
-            }
-        },
     );
 }
 
 #[test]
 #[ignore = "full size: steps every entry for 8 held-out seeds; a minute or more of all cores"]
 fn entries_stay_in_their_boxes_on_held_out_seeds() {
-    run_library(
-        "Held-out run (seeds 101-108)",
-        &[&HELD_OUT],
-        |failures, target, file, spec, report| {
-            check_in_box(failures, target, spec.name, report);
-            check_speed_spread(failures, target.slug, spec.name, report);
-            check_speed_cap(failures, file, spec.name, report);
+    run_library("Held-out run (seeds 101-108)", &[&HELD_OUT]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fast tests of the stability checks, on made-up figures
+// ---------------------------------------------------------------------------------------------
+
+/// A spread with the given lowest and highest per-seed mean, and a mean and deviation that
+/// break nothing: the mean is halfway and the deviation is 0.
+fn spread(min: f64, max: f64) -> Spread {
+    Spread {
+        mean: f64::midpoint(min, max),
+        std: 0.0,
+        min,
+        max,
+    }
+}
+
+/// A box bounded on every side, so each bound can be broken in turn.
+const BOXED: Target = Target {
+    slug: "boxed",
+    speed: (25.0, 65.0),
+    clustered: (0.60, 0.90),
+    clusters: (5.0, 50.0),
+};
+
+/// The `max_speed` of the made-up file `BOXED` stands for.
+const BOXED_MAX_SPEED: f64 = 200.0;
+
+/// Figures well inside `BOXED` that break no rule.
+fn inside() -> Figures {
+    Figures {
+        speed: Spread {
+            mean: 40.0,
+            std: 2.0,
+            min: 36.0,
+            max: 44.0,
         },
+        clustered: spread(0.70, 0.80),
+        clusters: spread(18.0, 22.0),
+    }
+}
+
+/// The failures [`check_run`] reports for `BOXED`.
+fn boxed_failures(spec: &RunSpec, max_speed: f64, figures: &Figures) -> Vec<String> {
+    let mut failures = Vec::new();
+    check_run(&mut failures, &BOXED, max_speed, spec, figures);
+    failures
+}
+
+/// Asserts that there is exactly one failure and that it starts with `start`.
+#[track_caller]
+fn assert_one_failure(failures: &[String], start: &str) {
+    assert!(
+        failures.len() == 1 && failures[0].starts_with(start),
+        "expected one failure starting {start:?}, got {failures:?}"
+    );
+}
+
+#[test]
+fn the_limits_are_those_of_the_design() {
+    // Section 2.2 and the header. A changed limit must be changed here and in the design.
+    assert_eq!(MAX_SPEED_SPREAD.to_string(), "0.2");
+    assert_eq!(REST_SPEED.to_string(), "3");
+    assert_eq!(MAX_SHARE_OF_SPEED_CAP.to_string(), "0.9");
+    assert_eq!(MAX_SPAWN_CLUSTERED.to_string(), "0.05");
+    assert_eq!(MAX_DRIFT_RATIO.to_string(), "1.25");
+    assert_eq!(DRIFT_MIN_CLUSTERS.to_string(), "5");
+}
+
+#[test]
+fn the_runs_are_those_of_the_design() {
+    // Section 2.1, and the spawn run of rule 4.
+    let settings = |spec: &RunSpec| {
+        (
+            spec.name,
+            spec.seeds.clone().collect::<Vec<u64>>(),
+            spec.steps,
+            spec.burn_in,
+        )
+    };
+    let tuning: Vec<u64> = (1..=8).collect();
+    assert_eq!(settings(&SPAWN), ("spawn", tuning.clone(), 0, 0));
+    assert_eq!(
+        settings(&STANDARD),
+        ("standard", tuning.clone(), 2000, 1000)
+    );
+    assert_eq!(settings(&LATE), ("late", tuning, 8000, 7000));
+    assert_eq!(
+        settings(&HELD_OUT),
+        ("held-out", (101..=108).collect(), 2000, 1000)
+    );
+}
+
+#[test]
+fn held_out_seeds_are_not_tuning_seeds() {
+    assert!(!HELD_OUT.seeds.is_empty(), "no held-out seeds");
+    for tuned_on in [&SPAWN, &STANDARD, &LATE] {
+        let shared: Vec<u64> = HELD_OUT
+            .seeds
+            .clone()
+            .filter(|seed| tuned_on.seeds.contains(seed))
+            .collect();
+        assert!(
+            shared.is_empty(),
+            "the held-out run shares seeds {shared:?} with the {} run",
+            tuned_on.name
+        );
+    }
+}
+
+#[test]
+fn the_range_check_is_inclusive_and_names_the_broken_side() {
+    let check = |min: f64, max: f64, bounds: (f64, f64)| {
+        let mut failures = Vec::new();
+        check_range(
+            &mut failures,
+            "e",
+            "run",
+            "metric",
+            &spread(min, max),
+            bounds,
+        );
+        failures
+    };
+    let none = Vec::<String>::new();
+
+    // On the bounds and between them.
+    assert_eq!(check(25.0, 65.0, (25.0, 65.0)), none);
+    assert_eq!(check(30.0, 60.0, (25.0, 65.0)), none);
+    // Just outside, one side at a time and then both.
+    assert_eq!(
+        check(24.99, 65.0, (25.0, 65.0)),
+        ["e | run | metric.min = 24.99 | box 25..65"]
+    );
+    assert_eq!(
+        check(25.0, 65.01, (25.0, 65.0)),
+        ["e | run | metric.max = 65.01 | box 25..65"]
+    );
+    assert_eq!(
+        check(10.0, 70.0, (25.0, 65.0)),
+        [
+            "e | run | metric.min = 10 | box 25..65",
+            "e | run | metric.max = 70 | box 25..65"
+        ]
+    );
+    // All seeds on one side of the box break both ends.
+    assert_eq!(check(70.0, 80.0, (25.0, 65.0)).len(), 2);
+    assert_eq!(check(1.0, 2.0, (25.0, 65.0)).len(), 2);
+
+    // Open sides: nothing is too high for one, and 0 is not too low for the other.
+    assert_eq!(check(100.0, 1e12, at_least(100.0)), none);
+    assert_eq!(check(99.9, 1e12, at_least(100.0)).len(), 1);
+    assert_eq!(check(0.0, 0.02, at_most(0.02)), none);
+    assert_eq!(check(0.0, 0.021, at_most(0.02)).len(), 1);
+    assert_eq!(check(0.0, 1e12, ANY), none);
+    // A NaN is outside every range, an open one too.
+    assert_eq!(check(f64::NAN, f64::NAN, ANY).len(), 2);
+}
+
+#[test]
+fn the_speed_spread_check_allows_a_fifth_of_the_mean_or_rest() {
+    let check = |mean: f64, std: f64, max: f64| {
+        let speed = Spread {
+            mean,
+            std,
+            min: 0.0,
+            max,
+        };
+        let mut failures = Vec::new();
+        check_speed_spread(&mut failures, "e", "run", &speed);
+        failures
+    };
+    let none = Vec::<String>::new();
+
+    // A deviation of 0.2 of the mean is allowed, more is not.
+    assert_eq!(check(40.0, 8.0, 60.0), none);
+    assert_eq!(check(40.0, 7.9, 60.0), none);
+    assert_one_failure(&check(40.0, 8.1, 60.0), "e | run | mean_speed.std = 8.1 |");
+    // The 27% of `sample.toml` and the 65% of the bistable pair fail; 13% passes.
+    assert_eq!(check(100.0, 13.0, 130.0), none);
+    assert_eq!(check(100.0, 27.0, 130.0).len(), 1);
+    assert_eq!(check(100.0, 65.0, 180.0).len(), 1);
+
+    // At rest the ratio is not used: every seed at or below 3, whatever the deviation.
+    assert_eq!(check(1.0, 0.9, 3.0), none);
+    assert_eq!(check(1.0, 0.9, 3.01).len(), 1);
+    // A NaN deviation is not steady.
+    assert_eq!(check(40.0, f64::NAN, 60.0).len(), 1);
+}
+
+#[test]
+fn the_speed_cap_check_allows_nine_tenths_of_max_speed() {
+    let check = |max_speed: f64, fastest: f64| {
+        let mut failures = Vec::new();
+        check_speed_cap(&mut failures, "e", "run", max_speed, &spread(0.0, fastest));
+        failures
+    };
+    let none = Vec::<String>::new();
+
+    assert_eq!(check(200.0, 180.0), none);
+    assert_eq!(check(200.0, 179.9), none);
+    assert_one_failure(&check(200.0, 180.1), "e | run | mean_speed.max = 180.1 |");
+    // The fast 3-colour cycle of the design: 182 against a cap of 200.
+    assert_eq!(check(200.0, 182.0).len(), 1);
+    // The limit follows the file's cap.
+    assert_eq!(check(50.0, 45.0), none);
+    assert_eq!(check(50.0, 45.1).len(), 1);
+    assert_eq!(check(200.0, f64::NAN).len(), 1);
+}
+
+#[test]
+fn the_spawn_check_allows_a_twentieth_clustered() {
+    let check = |highest: f64| {
+        let mut failures = Vec::new();
+        check_spawn(&mut failures, "e", "spawn", &spread(0.0, highest));
+        failures
+    };
+    let none = Vec::<String>::new();
+
+    assert_eq!(check(0.0), none);
+    assert_eq!(check(0.05), none);
+    assert_one_failure(
+        &check(0.051),
+        "e | spawn | clustered_fraction.max = 0.051 |",
+    );
+    assert_eq!(check(1.0).len(), 1);
+    assert_eq!(check(f64::NAN).len(), 1);
+}
+
+#[test]
+fn a_stepped_run_answers_to_rules_one_two_and_three() {
+    // The held-out run answers to the same three rules as the standard and the late run.
+    for spec in [&STANDARD, &LATE, &HELD_OUT] {
+        let start = |rest: &str| format!("boxed | {} | {rest}", spec.name);
+        let none = Vec::<String>::new();
+        assert_eq!(boxed_failures(spec, BOXED_MAX_SPEED, &inside()), none);
+
+        // Rule 1, one bound of the box at a time.
+        let mut figures = inside();
+        figures.speed.min = 24.9;
+        assert_one_failure(
+            &boxed_failures(spec, BOXED_MAX_SPEED, &figures),
+            &start("mean_speed.min = 24.9 |"),
+        );
+        let mut figures = inside();
+        figures.speed.max = 65.1;
+        assert_one_failure(
+            &boxed_failures(spec, BOXED_MAX_SPEED, &figures),
+            &start("mean_speed.max = 65.1 |"),
+        );
+        let mut figures = inside();
+        figures.clustered.min = 0.59;
+        assert_one_failure(
+            &boxed_failures(spec, BOXED_MAX_SPEED, &figures),
+            &start("clustered_fraction.min = 0.59 |"),
+        );
+        let mut figures = inside();
+        figures.clustered.max = 0.91;
+        assert_one_failure(
+            &boxed_failures(spec, BOXED_MAX_SPEED, &figures),
+            &start("clustered_fraction.max = 0.91 |"),
+        );
+        let mut figures = inside();
+        figures.clusters.min = 4.9;
+        assert_one_failure(
+            &boxed_failures(spec, BOXED_MAX_SPEED, &figures),
+            &start("cluster_count.min = 4.9 |"),
+        );
+        let mut figures = inside();
+        figures.clusters.max = 50.1;
+        assert_one_failure(
+            &boxed_failures(spec, BOXED_MAX_SPEED, &figures),
+            &start("cluster_count.max = 50.1 |"),
+        );
+
+        // Rule 2: the deviation of speed, 0.2 of a mean of 40 being 8.
+        let mut figures = inside();
+        figures.speed.std = 8.0;
+        assert_eq!(boxed_failures(spec, BOXED_MAX_SPEED, &figures), none);
+        figures.speed.std = 8.1;
+        assert_one_failure(
+            &boxed_failures(spec, BOXED_MAX_SPEED, &figures),
+            &start("mean_speed.std = 8.1 |"),
+        );
+
+        // Rule 3: the fastest seed, 44, against 0.9 of the file's cap.
+        assert_eq!(boxed_failures(spec, 49.0, &inside()), none);
+        assert_one_failure(
+            &boxed_failures(spec, 48.0, &inside()),
+            &start("mean_speed.max = 44 | at most 0.9 * max_speed"),
+        );
+
+        // Rule 4 is the spawn's: a stepped run may be as clustered as its box allows.
+        assert!(inside().clustered.max > MAX_SPAWN_CLUSTERED);
+
+        // Every rule broken at once: each reports, none hides another.
+        let broken = Figures {
+            speed: Spread {
+                mean: 60.0,
+                std: 30.0,
+                min: 10.0,
+                max: 190.0,
+            },
+            clustered: spread(0.1, 0.95),
+            clusters: spread(1.0, 60.0),
+        };
+        let failures = boxed_failures(spec, BOXED_MAX_SPEED, &broken);
+        let starts: Vec<&str> = failures
+            .iter()
+            .map(|failure| {
+                let value = failure.find(" = ").expect("a failure names a figure");
+                &failure[..value]
+            })
+            .collect();
+        let name = spec.name;
+        assert_eq!(
+            starts,
+            [
+                format!("boxed | {name} | mean_speed.min"),
+                format!("boxed | {name} | mean_speed.max"),
+                format!("boxed | {name} | clustered_fraction.min"),
+                format!("boxed | {name} | clustered_fraction.max"),
+                format!("boxed | {name} | cluster_count.min"),
+                format!("boxed | {name} | cluster_count.max"),
+                format!("boxed | {name} | mean_speed.std"),
+                format!("boxed | {name} | mean_speed.max"),
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_spawn_run_answers_to_rule_four_alone() {
+    let none = Vec::<String>::new();
+    let spawn = |highest: f64| Figures {
+        speed: spread(0.0, 0.0),
+        clustered: spread(0.0, highest),
+        clusters: spread(0.0, 0.0),
+    };
+    // A spawn is far outside `BOXED` (no speed, nothing clustered) and that is not a failure.
+    assert_eq!(boxed_failures(&SPAWN, BOXED_MAX_SPEED, &spawn(0.0)), none);
+    assert_eq!(boxed_failures(&SPAWN, BOXED_MAX_SPEED, &spawn(0.05)), none);
+    assert_one_failure(
+        &boxed_failures(&SPAWN, BOXED_MAX_SPEED, &spawn(0.06)),
+        "boxed | spawn | clustered_fraction.max = 0.06 |",
+    );
+}
+
+#[test]
+fn the_drift_check_reports_each_part_that_drifts() {
+    let means = |speed: f64, count: f64| Figures {
+        speed: Spread {
+            mean: speed,
+            ..spread(0.0, 0.0)
+        },
+        clustered: spread(0.0, 0.0),
+        clusters: Spread {
+            mean: count,
+            ..spread(0.0, 0.0)
+        },
+    };
+    let check = |standard: Figures, late: Figures| {
+        let mut failures = Vec::new();
+        let ratios = check_drift(&mut failures, "e", &standard, &late);
+        (failures, ratios)
+    };
+
+    // `crawlers`: both parts drift, and the ratios returned are late over standard.
+    let (failures, ratios) = check(means(6.72, 33.9), means(11.08, 24.5));
+    assert_eq!(ratios, drift(6.72, 11.08, 33.9, 24.5));
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert!(
+        failures[0].starts_with("e | late / standard | mean_speed.mean ratio = 1.64"),
+        "{failures:?}"
+    );
+    assert!(
+        failures[1].starts_with("e | late / standard | cluster_count.mean ratio = 0.72"),
+        "{failures:?}"
+    );
+
+    // One part at a time, just beyond the limit of 1.25, and nothing on the limit.
+    let (failures, _) = check(means(40.0, 20.0), means(50.1, 20.0));
+    assert_one_failure(&failures, "e | late / standard | mean_speed.mean ratio");
+    let (failures, _) = check(means(40.0, 20.0), means(40.0, 25.1));
+    assert_one_failure(&failures, "e | late / standard | cluster_count.mean ratio");
+    let (failures, ratios) = check(means(40.0, 20.0), means(50.0, 25.0));
+    assert_eq!(failures, Vec::<String>::new());
+    assert_eq!(
+        ratios,
+        Drift {
+            speed: Some(1.25),
+            clusters: Some(1.25)
+        }
+    );
+
+    // `frost`: neither part applies, so a large fall is not drift.
+    let (failures, ratios) = check(means(0.53, 0.0), means(0.03, 0.0));
+    assert_eq!(failures, Vec::<String>::new());
+    assert_eq!(
+        ratios,
+        Drift {
+            speed: None,
+            clusters: None
+        }
     );
 }

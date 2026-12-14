@@ -10,19 +10,24 @@ and ignores the rest. The followed colour does not respond, so every group is pu
 
 # matrix[subject][other]: the force on a particle of colour `subject` (the row)
 # from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Diagonal 0.15: weak self-cohesion. One step ahead 0.9: follow the next colour.
+# Everything else 0.
 matrix = [
-    [0.15, 0.6,  0.0,  0.0,  0.0,  0.0 ],
-    [0.0,  0.15, 0.6,  0.0,  0.0,  0.0 ],
-    [0.0,  0.0,  0.15, 0.6,  0.0,  0.0 ],
-    [0.0,  0.0,  0.0,  0.15, 0.6,  0.0 ],
-    [0.0,  0.0,  0.0,  0.0,  0.15, 0.6 ],
-    [0.6,  0.0,  0.0,  0.0,  0.0,  0.15],
+    [0.15, 0.9,  0.0,  0.0,  0.0,  0.0 ],
+    [0.0,  0.15, 0.9,  0.0,  0.0,  0.0 ],
+    [0.0,  0.0,  0.15, 0.9,  0.0,  0.0 ],
+    [0.0,  0.0,  0.0,  0.15, 0.9,  0.0 ],
+    [0.0,  0.0,  0.0,  0.0,  0.15, 0.9 ],
+    [0.9,  0.0,  0.0,  0.0,  0.0,  0.15],
 ]
 
+# The pull peaks just outside the repulsion radius (r_peak 30) and the force scale is low
+# (66), with friction below the default (1.6). Together these stop groups from merging into
+# one fast train late in a run; see the `herds` section of rules/LIBRARY.md.
 [params]
 r_repel = 25.0
-r_peak = 50.0
+r_peak = 30.0
 r_attract = 85.0
-force_strength = 100.0
-friction = 2.0
+force_strength = 66.0
+friction = 1.6
 max_speed = 200.0

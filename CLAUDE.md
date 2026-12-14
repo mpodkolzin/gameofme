@@ -57,7 +57,8 @@ again. Update this section as milestones land.
 `BACKLOG.md` lists the milestones in order with their status. Check it to see what is next, and
 update the status there when a milestone starts or finishes.
 
-The local branch is `master`. There is no remote.
+The branch is `main`, tracking `origin/main` at `https://github.com/mpodkolzin/gameofme` (a
+public repository). The remote's `legacy-cpp` branch holds an older, unrelated C++ project.
 
 ## Simulation model
 
