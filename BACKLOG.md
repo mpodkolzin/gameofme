@@ -16,10 +16,12 @@ loose and get refined when they come up.
 | 4 | Rule files, headless runner and metrics | done |
 | 5 | Rule library | in progress |
 | 6 | Interactive controls | done |
+| 6b | Blob render mode (metaballs) | planned |
 | 7 | Dynamic rules | planned |
 | 7b | Web build | planned |
 | 8 | Adaptive rules | planned |
 | 9 | Evolution | planned |
+| 10 | Second engine (soft bodies), exploratory | planned |
 
 ## 0. Scaffold (done)
 
@@ -365,6 +367,74 @@ and save the current rule set to a file.
   `claude --agent orchestrator`, to compare enforced delegation with guided delegation.
 - **Harness feature:** agent definitions as the main session, and scoped tool lists.
 
+## 6b. Blob render mode (metaballs)
+
+Asked for by the user on 2026-12-15, in a brainstorm about making the picture prettier. Kept
+as 6b so that the numbers of milestones 7 to 9 do not move; where it sits in the order
+against milestone 7 has not been decided by the user. Nothing is designed or built.
+
+An optional way to draw the simulation in which a cluster of particles reads as one amoeba:
+every particle adds a soft field to an offscreen texture, and a second pass thresholds the
+field into bodies with a membrane that bulges, pinches off and fuses as the particles move.
+A key cycles the render modes; the plain dots stay the default, because blobs hide single
+particles and exact species and the dots are what rule tuning needs.
+
+- **Scope:** `crates/app` only. Nothing changes in `crates/sim`, the rule files or the
+  metrics; a render mode is not part of a rule set.
+- **Likely first step inside it:** draw particles as quads shaped by a fragment shader (soft
+  round discs, optionally additive glow and a stretch along the velocity). The blob mode
+  needs that pipeline anyway, and it gives a "glow" mode on the way.
+- **Constraints known now:**
+  - It must work in the browser (WebGL2). See the research below: the approach is supported
+    by the source as read, and nothing has been run.
+  - The field radius is in world units, so blobs keep their shape under zoom.
+  - Any animation is driven by the simulation's step count, not wall time, so pause and
+    single-step freeze the picture.
+  - Agents cannot see the window. Tests can cover geometry and shader inputs only; a person
+    judges the look.
+- **Research (2026-12-15),** a researcher's reading of the locked sources (bevy 0.20.1, wgpu
+  30.0.2, glow 0.17.0). Nothing was compiled or run, natively or in a browser; the full
+  report is in the harness log, task `render-polish`.
+  - Read in the source:
+    - No new Cargo feature is needed. The app uses Bevy's default features, which already
+      include `webgl2`, custom 2D materials and bloom. Do not enable `webgpu`: it overrides
+      `webgl2`.
+    - A custom `Material2d` has no additive mode (`AlphaMode2d` is opaque, mask or blend).
+      Additive blending is set in `Material2d::specialize`, on the pipeline's colour target.
+    - The offscreen pass is a second `Camera2d` with a lower `order`, a `RenderTarget::Image`
+      component and its own `RenderLayers` layer; Bevy's `pixel_grid_snap` example does
+      this. A second material on a quad samples the image for the main camera.
+    - `Rgba16Float` can be rendered to, blended and filtered on WebGL2 when the browser has
+      `EXT_color_buffer_float`. Without it, pipeline creation is an error, not a fallback.
+    - The largest texture side on WebGL2 is 2048.
+    - Shaders can be embedded in the binary with `embedded_asset!`, so no assets directory.
+    - Bevy 0.20 preprocesses shaders with WESL: a shader that imports Bevy's types must be a
+      `.wesl` file; plain `.wgsl` without directives still loads.
+    - The particle quads need a UV attribute for the fragment shader to know the distance
+      from the centre.
+  - Suggested by the researcher, for the architect to weigh:
+    - Size the field texture to the world, not the window (1 to 2 texels per world unit,
+      1600x900 up to 2048x1152), so no resize handling is needed.
+    - Check `Rgba16Float` support at start-up and keep the dots when it is missing.
+    - An 8-bit target would saturate in dense clusters and band at the edges.
+    - Keep the new plugin out of the headless test setups, which have no render world.
+  - Not determined:
+    - What Bevy does when the pipeline error occurs (log, panic or skip).
+    - How common the extension is on phones.
+    - The import path of Bevy's `VertexOutput` from our shader.
+    - The cost of two passes at about 3,000 particles.
+    - Whether the wasm check still passes with the change.
+  - A real browser test is the only way to settle the WebGL2 questions, and no web build
+    exists until milestone 7b. Either the 7b spike (W0) comes first, or this milestone
+    closes on the native window with the browser unconfirmed.
+- **Other ideas from the same brainstorm, not committed:** fake sphere shading, trails by
+  frame feedback, colour by speed or local density, a better palette and background.
+- **Done when:** to be set when the milestone starts; at least, a person at the window
+  confirms that clusters read as merging and splitting bodies, the dots mode is unchanged,
+  and the wasm check still passes.
+- **Agentic technique:** to be chosen when the milestone starts.
+- **Harness feature:** to be chosen when the milestone starts.
+
 ## 7. Dynamic rules
 
 Rules that change during a run instead of staying fixed: for example weights that vary with
@@ -415,6 +485,37 @@ over generations. Decide between a fixed fitness function and novelty search.
 - **Agentic technique:** long-running unattended work, and the comparison between evolution
   driven by plain code and evolution with an agent in the loop proposing mutations.
 - **Harness feature:** scripted workflows and scheduled runs.
+
+## 10. Second engine (soft bodies), exploratory
+
+Raised by the user on 2026-12-15 as something to explore eventually: amoeba-like bodies whose
+shape is part of the physics, not only of the drawing, possibly with a different rules engine
+entirely. Exploratory: no model is chosen, nothing is designed, and its place after milestone
+9 is a default, not a decision.
+
+- **Candidate models,** from nearest to the present one to furthest. None has been researched
+  for this project yet:
+  - Particle life with bonds: particles that come close form spring links, with a limit per
+    species, so chains can close into membranes. Extends the present model.
+  - Particle Lenia: particles move down the gradient of an energy computed from a smooth
+    density field of their neighbours. Suggested as the first to try: still particles, still
+    deterministic, the same neighbour search, and the field it computes is close to the one
+    milestone 6b draws.
+  - Spring-mass cells: each cell a ring of points with springs and an area-conserving
+    pressure. Division and fusion would have to be programmed, not emergent.
+  - Cellular Potts: a grid of sites, adhesion energies and a volume constraint. Stochastic,
+    so it needs the seeded generator.
+  - Reaction-diffusion: a field on a grid, no particles.
+- **What it would take:** a second engine crate beside `crates/sim`, with both behind a
+  shared interface for stepping, exposing state to draw and reporting metrics (the app and
+  the runner hold a concrete `Simulation` today); a model field in the rule file; metrics
+  per engine. The architecture rules stay: deterministic, rules as data, behaviour measured,
+  no engine dependency in the core, the app hostable in a browser.
+- **Must not break:** the present engine, its rule library and the metric boxes.
+- **Done when:** to be set when the milestone starts. It starts with a research pass over
+  the candidates.
+- **Agentic technique:** to be chosen when the milestone starts.
+- **Harness feature:** to be chosen when the milestone starts.
 
 ## Open decisions
 
