@@ -441,6 +441,38 @@ Rules that change during a run instead of staying fixed: for example weights tha
 time, with local density, or with per-particle state such as energy or age. The design is open
 and starts with a research and architecture pass.
 
+### Proposed first mechanism: predators (2026-12-15)
+
+Asked for by the user on 2026-12-15: explore behavioural roles, starting with predators. This
+is a proposal from a brainstorm, not a design; nothing is researched or built. The user wants
+to talk roles and traits through during the design phase and to learn the subject, so the
+design starts as a discussion with the user, with the options and their trade-offs explained,
+and not as a finished document handed over.
+
+- **What exists already:** pursuit without consequence. The asymmetric matrix lets one colour
+  chase another that flees (`rules/chasers.toml`); nothing is ever caught.
+- **Proposed: conversion on contact, with a fixed particle count.** A predator that touches
+  prey changes the prey's colour; a per-particle energy counts down, and a starving predator
+  turns back into prey or "grass". As data: a second matrix (who converts whom) and a few
+  energy parameters in the rule file. Expected, not measured: populations that rise and fall
+  in waves, and spiral waves for a rock-paper-scissors cycle.
+- **Proposed companion: per-species traits.** Speed cap, friction and the radii are global
+  today; letting them differ by colour makes roles differ (fast predators that sense far,
+  slow agile prey, stationary plants). Independent of conversion.
+- **Later, not in this milestone unless the design says so:** birth and death with a varying
+  particle count. It touches everything that assumes a fixed count.
+- **Other roles raised, for the design discussion:** plants or food, scavengers, parasites,
+  symbionts, and flocking (alignment) for herds.
+- **Constraints known now:**
+  - Conversions are decided from the state at the start of the step and applied afterwards,
+    so the result does not depend on visiting order and the grid and all-pairs searches stay
+    bit-identical.
+  - The new rule-file fields are optional; the nine library entries behave exactly as now.
+  - Showing that predation works needs per-colour counts over time. The runner keeps no time
+    series (the metric gap recorded under milestone 5).
+  - Colours that change during a run: the renderer already reads the colour every frame; the
+    cluster metrics and the library's boxes assume nothing about it, but check.
+
 - **Done when:** at least one dynamic mechanism is expressible in a rule file, is still
   deterministic, and produces behaviour no static rule set in the library shows.
 - **Agentic technique:** research before design. Several researchers survey prior work in
