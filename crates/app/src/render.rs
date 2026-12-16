@@ -12,7 +12,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use gameofme_sim::Particles;
 
-use crate::simulation::{SimState, restart_on_key};
+use crate::simulation::{SimState, SimWrites};
 
 /// Radius of a drawn particle, in world units.
 pub const PARTICLE_RADIUS: f32 = 4.0;
@@ -90,8 +90,8 @@ pub struct RenderPlugin;
 impl Plugin for RenderPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_scene)
-            // After the restart, so the frame that handles `R` already draws the new simulation.
-            .add_systems(Update, update_particle_mesh.after(restart_on_key));
+            // After the writes, so the frame that handles `R` already draws the new simulation.
+            .add_systems(Update, update_particle_mesh.after(SimWrites));
     }
 }
 

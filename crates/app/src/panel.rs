@@ -1,0 +1,1319 @@
+//! The panel: a read-only text view of the rule set in force, the cursor and the status
+//! line, at the top left of the window.
+//!
+//! [`panel_model`] is a pure function from the app's state to a list of styled spans, so
+//! the text can be asserted without a window. [`PanelPlugin`] draws that model with Bevy's
+//! built-in UI text and rebuilds the span entities only when the model changes. Nothing
+//! here writes to the simulation or the controls.
+
+use bevy::prelude::*;
+use gameofme_sim::RuleSet;
+
+use crate::controls::{Controls, Origin, display_name, printable_ascii};
+use crate::edit::{ParamField, Target};
+use crate::render::species_colour;
+use crate::simulation::{SimState, SimWrites};
+
+/// The most rows and columns of the matrix shown at once. A larger matrix shows a window
+/// of this size around the cursor.
+pub const MATRIX_WINDOW: usize = 8;
+
+/// The gap between the parts of the first line.
+const GAP: &str = "     ";
+
+/// The two lines of keys at the bottom of the panel.
+pub const KEY_LINES: [&str; 2] = [
+    "arrows move | Tab matrix/params | -/= change (Shift fine) | N random | [ ] library",
+    "S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hide",
+];
+
+/// What the panel shows: its text, cut into spans that each have one style.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PanelModel {
+    pub spans: Vec<PanelSpan>,
+}
+
+/// A run of text in one style. Line breaks are part of the text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelSpan {
+    pub text: String,
+    pub style: SpanStyle,
+    /// Whether this is the value under the cursor.
+    pub selected: bool,
+}
+
+/// How a span is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanStyle {
+    Plain,
+    /// Less prominent: the key lines and weights that are exactly zero.
+    Dim,
+    /// The colour the particles of this species are drawn in.
+    Species(u8),
+    /// A weight above zero.
+    Positive,
+    /// A weight below zero.
+    Negative,
+    /// A status line that reports a failure.
+    Error,
+}
+
+impl PanelModel {
+    /// Adds text, joining it to the span before when both look the same and neither is
+    /// selected.
+    fn push(&mut self, text: &str, style: SpanStyle) {
+        if let Some(last) = self.spans.last_mut()
+            && last.style == style
+            && !last.selected
+        {
+            last.text.push_str(text);
+            return;
+        }
+        self.spans.push(PanelSpan {
+            text: text.to_owned(),
+            style,
+            selected: false,
+        });
+    }
+
+    /// Adds a span of its own, selected or not. It is never joined to the span before it.
+    fn push_value(&mut self, text: String, style: SpanStyle, selected: bool) {
+        self.spans.push(PanelSpan {
+            text,
+            style,
+            selected,
+        });
+    }
+}
+
+/// The first index of the matrix window along one axis: all of a small matrix, otherwise
+/// [`MATRIX_WINDOW`] indices that hold `cursor`, kept inside the matrix.
+pub fn window_start(cursor: usize, colours: usize) -> usize {
+    if colours <= MATRIX_WINDOW {
+        0
+    } else {
+        cursor
+            .saturating_sub(MATRIX_WINDOW / 2 - 1)
+            .min(colours - MATRIX_WINDOW)
+    }
+}
+
+/// The name on the first line: `random per seed` while nothing is pinned, `random N` for
+/// drawn weights, otherwise the name the host gave the rule set, as [`display_name`] shows
+/// it: a file may be called anything, and the panel stays ASCII, on its lines, and short.
+fn rules_name(state: &SimState, controls: &Controls) -> String {
+    if state.rules.is_none() {
+        return "random per seed".to_owned();
+    }
+    match &controls.origin {
+        Origin::Random { rule_seed } => format!("random {rule_seed}"),
+        Origin::Named { name } => display_name(name),
+    }
+}
+
+/// The weight on `subject` from `other`, or `None` outside the matrix.
+fn weight_at(rules: &RuleSet, subject: usize, other: usize) -> Option<f32> {
+    let colours = rules.colours();
+    (subject < colours && other < colours).then(|| rules.matrix()[subject * colours + other])
+}
+
+/// The `selected:` line: what the cursor is on, in words, and its exact value.
+fn selected_line(rules: &RuleSet, cursor: Target) -> String {
+    match cursor {
+        Target::Weight { subject, other } => {
+            let what = format!("force on colour {subject} from colour {other}");
+            match weight_at(rules, subject, other) {
+                Some(value) => format!("selected: {what} = {value:?}"),
+                None => format!("selected: {what} is outside the matrix"),
+            }
+        }
+        Target::Param(field) => {
+            let value = field.get(rules.params());
+            format!("selected: {} = {value:?}", field.name())
+        }
+    }
+}
+
+/// The style of the status line: [`SpanStyle::Error`] for a line that reports a failure.
+fn status_style(status: &str) -> SpanStyle {
+    if status.starts_with("error:") || status.starts_with("save failed:") {
+        SpanStyle::Error
+    } else {
+        SpanStyle::Plain
+    }
+}
+
+/// Builds what the panel shows from the app's state. Pure: the same state and controls give
+/// the same model.
+///
+/// The step count is part of the model only while paused, so a running simulation leaves
+/// the model unchanged from frame to frame.
+pub fn panel_model(state: &SimState, controls: &Controls) -> PanelModel {
+    use SpanStyle::{Dim, Negative, Plain, Positive, Species};
+
+    let rules = state.sim.rules();
+    let colours = rules.colours();
+    let mut model = PanelModel::default();
+
+    // First line.
+    let mut first = format!("rules: {}", rules_name(state, controls));
+    if controls.edited {
+        first.push_str(" (edited)");
+    }
+    first.push_str(&format!("{GAP}seed {}", state.seed));
+    if state.paused {
+        first.push_str(&format!("{GAP}PAUSED at step {}", state.sim.step_count()));
+    }
+    first.push('\n');
+    model.push(&first, Plain);
+
+    // The matrix: a window around the cursor's cell, or around the cell `Tab` returns to
+    // while the cursor is on a parameter.
+    let selected_cell = match controls.cursor {
+        Target::Weight { subject, other } => Some((subject, other)),
+        Target::Param(_) => None,
+    };
+    let (focus_row, focus_column) = selected_cell.unwrap_or(match controls.parked {
+        Target::Weight { subject, other } => (subject, other),
+        Target::Param(_) => (0, 0),
+    });
+    let shown = colours.min(MATRIX_WINDOW);
+    let rows = window_start(focus_row, colours);
+    let columns = window_start(focus_column, colours);
+    let label_width = if colours > 100 { 3 } else { 2 };
+
+    // Column headers: each number ends above the fourth character of its column's weights.
+    model.push("   ", Plain);
+    for other in columns..columns + shown {
+        let number = other.to_string();
+        model.push(&" ".repeat(6usize.saturating_sub(number.len())), Plain);
+        model.push_value(number, Species(other as u8), false);
+        model.push(" ", Plain);
+    }
+    // Drop the space after the last header so no line ends in white space.
+    if let Some(last) = model.spans.last_mut()
+        && last.style == Plain
+        && last.text == " "
+    {
+        model.spans.pop();
+    }
+    model.push("\n", Plain);
+
+    for subject in rows..rows + shown {
+        model.push_value(
+            format!("{subject:>label_width$}"),
+            Species(subject as u8),
+            false,
+        );
+        model.push(&" ".repeat(3 - label_width), Plain);
+        for other in columns..columns + shown {
+            let weight = weight_at(rules, subject, other).unwrap_or(0.0);
+            let style = if weight > 0.0 {
+                Positive
+            } else if weight < 0.0 {
+                Negative
+            } else {
+                Dim
+            };
+            model.push("  ", Plain);
+            model.push_value(
+                format!("{weight:+.2}"),
+                style,
+                selected_cell == Some((subject, other)),
+            );
+        }
+        model.push("\n", Plain);
+    }
+
+    model.push(&selected_line(rules, controls.cursor), Plain);
+    model.push("\n", Plain);
+
+    // The parameters: one span each, so the highlight covers the name and the value.
+    for field in ParamField::ALL {
+        model.push("   ", Plain);
+        let value = field.get(rules.params());
+        model.push_value(
+            format!("{:<17}{value}", field.name()),
+            Plain,
+            controls.cursor == Target::Param(field),
+        );
+        model.push("\n", Plain);
+    }
+
+    // The status line, a span of its own even when empty styles match.
+    // It can carry text the app did not choose (a save directory in a label, an error from
+    // the system), so it is shown as printable ASCII on one line like the name.
+    let status = status_style(&controls.status);
+    let shown = printable_ascii(&controls.status);
+    if status == Plain {
+        model.push(&shown, Plain);
+        model.push("\n", Plain);
+    } else {
+        model.push_value(shown, status, false);
+        model.push("\n", Plain);
+    }
+
+    model.push(&KEY_LINES.join("\n"), Dim);
+    model
+}
+
+/// Font size of the panel's text, in logical pixels.
+pub const PANEL_FONT_SIZE: f32 = 14.0;
+
+/// The text colour of a span. `colours` is the species count, for the headers.
+pub fn span_colour(span: &PanelSpan, colours: usize) -> Color {
+    if span.selected {
+        return Color::BLACK;
+    }
+    match span.style {
+        SpanStyle::Plain => Color::srgb(0.9, 0.9, 0.9),
+        SpanStyle::Dim => Color::srgb(0.6, 0.6, 0.6),
+        SpanStyle::Species(colour) => {
+            let [r, g, b, a] = species_colour(colour, colours);
+            Color::linear_rgba(r, g, b, a)
+        }
+        SpanStyle::Positive => Color::srgb(0.4, 0.9, 0.4),
+        SpanStyle::Negative => Color::srgb(1.0, 0.45, 0.45),
+        SpanStyle::Error => Color::srgb(1.0, 0.65, 0.2),
+    }
+}
+
+/// The background drawn behind the selected span.
+pub const SELECTED_BACKGROUND: Color = Color::srgb(0.95, 0.95, 0.95);
+
+/// Marks the one UI entity that holds the panel's text.
+#[derive(Component)]
+pub struct PanelRoot;
+
+/// Spawns the panel and keeps it in step with the app's state.
+pub struct PanelPlugin;
+
+impl Plugin for PanelPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn_panel)
+            // After the writes, so the frame that handles a key already shows its effect.
+            .add_systems(Update, update_panel.after(SimWrites));
+    }
+}
+
+fn spawn_panel(mut commands: Commands) {
+    commands.spawn((
+        PanelRoot,
+        // The root's own text is empty: everything shown is in its `TextSpan` children.
+        Text::default(),
+        TextFont::from_font_size(PANEL_FONT_SIZE),
+        // Never wrap: a wrapped line would break the columns.
+        TextLayout::new(Justify::Left, LineBreak::NoWrap),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(8.0),
+            top: Val::Px(8.0),
+            padding: UiRect::all(Val::Px(6.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)),
+    ));
+}
+
+/// Builds the model, and only when it differs from the one on screen replaces the span
+/// entities. Sets the root's visibility from [`Controls::panel_visible`].
+fn update_panel(
+    mut commands: Commands,
+    state: Res<SimState>,
+    controls: Res<Controls>,
+    root: Single<(Entity, &mut Visibility), With<PanelRoot>>,
+    mut shown: Local<PanelModel>,
+) {
+    let (root, mut visibility) = root.into_inner();
+    let wanted = if controls.panel_visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    if *visibility != wanted {
+        *visibility = wanted;
+    }
+
+    let model = panel_model(&state, &controls);
+    if model == *shown {
+        return;
+    }
+    let colours = state.sim.rules().colours();
+    commands
+        .entity(root)
+        .despawn_children()
+        .with_children(|parent| {
+            for span in &model.spans {
+                let mut child = parent.spawn((
+                    TextSpan::new(span.text.clone()),
+                    TextFont::from_font_size(PANEL_FONT_SIZE),
+                    TextColor(span_colour(span, colours)),
+                ));
+                if span.selected {
+                    child.insert(TextBackgroundColor(SELECTED_BACKGROUND));
+                }
+            }
+        });
+    *shown = model;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bevy::time::TimeUpdateStrategy;
+    use gameofme_sim::Params;
+
+    use super::*;
+    use crate::controls::{Action, ControlsPlugin, LibraryEntry, apply_action};
+    use crate::edit::{Direction, Step};
+    use crate::host::{HostRes, MemoryHost};
+    use crate::simulation::{SimConfig, SimPlugin, build_simulation, build_simulation_with_rules};
+
+    const SEED: u64 = 7;
+
+    /// The whole text of a model, without styles.
+    trait ModelText {
+        fn text(&self) -> String;
+    }
+
+    impl ModelText for PanelModel {
+        fn text(&self) -> String {
+            self.spans.iter().map(|span| span.text.as_str()).collect()
+        }
+    }
+
+    fn small() -> SimConfig {
+        SimConfig {
+            particles: 50,
+            ..SimConfig::default()
+        }
+    }
+
+    /// Three colours, each drawn to the next.
+    fn three_colours() -> RuleSet {
+        RuleSet::new(
+            3,
+            vec![0.4, 0.7, -0.5, -0.5, 0.4, 0.7, 0.7, -0.5, 0.4],
+            Params::default(),
+        )
+        .unwrap()
+    }
+
+    /// `colours` colours with weights that differ from cell to cell: cell `i` holds
+    /// `(i % 21 - 10) / 10`.
+    fn varied(colours: usize) -> RuleSet {
+        let matrix = (0..colours * colours)
+            .map(|i| ((i % 21) as f32 - 10.0) / 10.0)
+            .collect();
+        RuleSet::new(colours, matrix, Params::default()).unwrap()
+    }
+
+    /// A state as `SimPlugin` builds it: seed 7, 50 particles, the given rules or random ones.
+    fn state_with(rules: Option<RuleSet>) -> SimState {
+        let config = small();
+        let sim = match &rules {
+            Some(rules) => build_simulation_with_rules(&config, SEED, rules),
+            None => build_simulation(&config, SEED),
+        }
+        .unwrap();
+        SimState {
+            sim,
+            seed: SEED,
+            config,
+            rules,
+            paused: false,
+            generation: 0,
+        }
+    }
+
+    /// Controls for [`state_with`]: named `start` when rules are given.
+    fn controls_for(state: &SimState) -> Controls {
+        let named = state.rules.as_ref().map(|_| "start".to_owned());
+        Controls::new(state.seed, named, Vec::new(), "library: test".to_owned())
+    }
+
+    fn weight(subject: usize, other: usize) -> Target {
+        Target::Weight { subject, other }
+    }
+
+    fn selected(model: &PanelModel) -> Vec<&PanelSpan> {
+        model.spans.iter().filter(|span| span.selected).collect()
+    }
+
+    /// The spans that show a weight: a sign, a digit, a point and two digits.
+    fn weight_spans(model: &PanelModel) -> Vec<&PanelSpan> {
+        model
+            .spans
+            .iter()
+            .filter(|span| {
+                let text = span.text.as_bytes();
+                text.len() == 5
+                    && (text[0] == b'+' || text[0] == b'-')
+                    && text[1].is_ascii_digit()
+                    && text[2] == b'.'
+                    && text[3].is_ascii_digit()
+                    && text[4].is_ascii_digit()
+            })
+            .collect()
+    }
+
+    /// The species spans in order: the column headers, then the row labels.
+    fn species_spans(model: &PanelModel) -> Vec<(String, u8)> {
+        model
+            .spans
+            .iter()
+            .filter_map(|span| match span.style {
+                SpanStyle::Species(colour) => Some((span.text.trim().to_owned(), colour)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // --- the model ---
+
+    #[test]
+    fn the_model_for_three_colours_is_this_exact_text() {
+        let state = state_with(Some(three_colours()));
+        let controls = controls_for(&state);
+        let model = panel_model(&state, &controls);
+        let expected = "\
+rules: start     seed 7
+        0      1      2
+ 0   +0.40  +0.70  -0.50
+ 1   -0.50  +0.40  +0.70
+ 2   +0.70  -0.50  +0.40
+selected: force on colour 0 from colour 0 = 0.4
+   r_repel          25
+   r_peak           50
+   r_attract        75
+   force_strength   100
+   friction         2
+   max_speed        200
+library: test
+arrows move | Tab matrix/params | -/= change (Shift fine) | N random | [ ] library
+S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hide";
+        assert_eq!(model.text(), expected);
+        assert!(model.text().is_ascii());
+        assert!(model.text().lines().all(|line| line == line.trim_end()));
+        // No span is empty: an empty span would be an entity that draws nothing.
+        assert!(model.spans.iter().all(|span| !span.text.is_empty()));
+    }
+
+    #[test]
+    fn the_spans_carry_the_styles() {
+        let state = state_with(Some(three_colours()));
+        let controls = controls_for(&state);
+        let model = panel_model(&state, &controls);
+
+        // Headers first, then row labels, each in its own species colour.
+        let species = species_spans(&model);
+        let expected: Vec<(String, u8)> = [0u8, 1, 2, 0, 1, 2]
+            .iter()
+            .map(|&colour| (colour.to_string(), colour))
+            .collect();
+        assert_eq!(species, expected);
+
+        let weights = weight_spans(&model);
+        assert_eq!(weights.len(), 9);
+        for span in &weights {
+            let expected = if span.text.starts_with('+') {
+                SpanStyle::Positive
+            } else {
+                SpanStyle::Negative
+            };
+            assert_eq!(span.style, expected, "{span:?}");
+        }
+        let texts: Vec<&str> = weights.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "+0.40", "+0.70", "-0.50", "-0.50", "+0.40", "+0.70", "+0.70", "-0.50", "+0.40"
+            ]
+        );
+
+        let last = model.spans.last().unwrap();
+        assert_eq!(last.style, SpanStyle::Dim);
+        assert_eq!(last.text, KEY_LINES.join("\n"));
+    }
+
+    #[test]
+    fn a_zero_weight_is_dim_and_keeps_its_sign_column() {
+        let rules = RuleSet::new(2, vec![0.0, 1.0, -1.0, -0.0], Params::default()).unwrap();
+        let state = state_with(Some(rules));
+        let model = panel_model(&state, &controls_for(&state));
+        let weights = weight_spans(&model);
+        let seen: Vec<(&str, SpanStyle)> = weights
+            .iter()
+            .map(|span| (span.text.as_str(), span.style))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("+0.00", SpanStyle::Dim),
+                ("+1.00", SpanStyle::Positive),
+                ("-1.00", SpanStyle::Negative),
+                ("-0.00", SpanStyle::Dim),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_selected_span_follows_the_cursor_and_is_the_only_one() {
+        let state = state_with(Some(three_colours()));
+        let mut controls = controls_for(&state);
+        let matrix = state.sim.rules().matrix().to_vec();
+
+        for subject in 0..3 {
+            for other in 0..3 {
+                controls.cursor = weight(subject, other);
+                let model = panel_model(&state, &controls);
+                let chosen = selected(&model);
+                assert_eq!(chosen.len(), 1, "{subject} {other}");
+                // The selected span is the weight span at that row and column.
+                let weights = weight_spans(&model);
+                assert!(std::ptr::eq(chosen[0], weights[subject * 3 + other]));
+                let value = matrix[subject * 3 + other];
+                assert_eq!(chosen[0].text, format!("{value:+.2}"));
+                let line = format!(
+                    "selected: force on colour {subject} from colour {other} = {value:?}\n"
+                );
+                assert!(model.text().contains(&line), "{}", model.text());
+            }
+        }
+
+        let expected = [
+            (ParamField::RRepel, "r_repel          25", "r_repel = 25.0"),
+            (ParamField::RPeak, "r_peak           50", "r_peak = 50.0"),
+            (
+                ParamField::RAttract,
+                "r_attract        75",
+                "r_attract = 75.0",
+            ),
+            (
+                ParamField::ForceStrength,
+                "force_strength   100",
+                "force_strength = 100.0",
+            ),
+            (ParamField::Friction, "friction         2", "friction = 2.0"),
+            (
+                ParamField::MaxSpeed,
+                "max_speed        200",
+                "max_speed = 200.0",
+            ),
+        ];
+        for (field, span, line) in expected {
+            controls.cursor = Target::Param(field);
+            let model = panel_model(&state, &controls);
+            let chosen = selected(&model);
+            assert_eq!(chosen.len(), 1, "{field:?}");
+            assert_eq!(chosen[0].text, span);
+            assert_eq!(chosen[0].style, SpanStyle::Plain);
+            assert!(
+                model.text().contains(&format!("selected: {line}\n")),
+                "{}",
+                model.text()
+            );
+        }
+    }
+
+    #[test]
+    fn moving_the_cursor_through_actions_moves_the_selected_span() {
+        let host = MemoryHost::default();
+        let mut state = state_with(Some(three_colours()));
+        let mut controls = controls_for(&state);
+        apply_action(
+            &mut state,
+            &mut controls,
+            &host,
+            Action::MoveCursor { dx: 1, dy: 2 },
+        );
+        let model = panel_model(&state, &controls);
+        // Row 2, column 1 of the three-colour matrix is -0.5.
+        assert_eq!(selected(&model).len(), 1);
+        assert_eq!(selected(&model)[0].text, "-0.50");
+        assert!(
+            model
+                .text()
+                .contains("selected: force on colour 2 from colour 1 = -0.5\n")
+        );
+
+        apply_action(&mut state, &mut controls, &host, Action::ToggleFocus);
+        let model = panel_model(&state, &controls);
+        assert_eq!(selected(&model).len(), 1);
+        assert_eq!(selected(&model)[0].text, "r_repel          25");
+    }
+
+    #[test]
+    fn a_cursor_outside_the_matrix_selects_nothing_and_says_so() {
+        let state = state_with(Some(three_colours()));
+        let mut controls = controls_for(&state);
+        controls.cursor = weight(5, 1);
+        let model = panel_model(&state, &controls);
+        assert!(selected(&model).is_empty());
+        assert!(
+            model
+                .text()
+                .contains("selected: force on colour 5 from colour 1 is outside the matrix\n")
+        );
+    }
+
+    #[test]
+    fn six_colours_show_the_whole_matrix() {
+        let state = state_with(Some(varied(6)));
+        let model = panel_model(&state, &controls_for(&state));
+        assert_eq!(weight_spans(&model).len(), 36);
+        let text = model.text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 18);
+        assert_eq!(lines[1], "        0      1      2      3      4      5");
+        // Cells 0 to 5 of the varied matrix, then cells 30 to 35 (30 % 21 is 9).
+        assert_eq!(lines[2], " 0   -1.00  -0.90  -0.80  -0.70  -0.60  -0.50");
+        assert_eq!(lines[7], " 5   -0.10  +0.00  +0.10  +0.20  +0.30  +0.40");
+    }
+
+    #[test]
+    fn eight_and_nine_colours_sit_on_either_side_of_the_window() {
+        let state = state_with(Some(varied(8)));
+        let mut controls = controls_for(&state);
+        controls.cursor = weight(7, 7);
+        let model = panel_model(&state, &controls);
+        assert_eq!(weight_spans(&model).len(), 64);
+        assert_eq!(species_spans(&model)[0].1, 0);
+
+        let state = state_with(Some(varied(9)));
+        let mut controls = controls_for(&state);
+        controls.cursor = weight(8, 0);
+        let model = panel_model(&state, &controls);
+        assert_eq!(weight_spans(&model).len(), 64);
+        let species = species_spans(&model);
+        // Columns 0 to 7, rows 1 to 8.
+        assert_eq!(species[0].1, 0);
+        assert_eq!(species[7].1, 7);
+        assert_eq!(species[8].1, 1);
+        assert_eq!(species[15].1, 8);
+        assert_eq!(selected(&model).len(), 1);
+    }
+
+    #[test]
+    fn window_start_keeps_the_cursor_inside_and_the_window_inside_the_matrix() {
+        for colours in [1, 2, 6, 8] {
+            for cursor in 0..colours {
+                assert_eq!(window_start(cursor, colours), 0);
+            }
+        }
+        for colours in [9, 10, 100, 256] {
+            for cursor in 0..colours {
+                let start = window_start(cursor, colours);
+                assert!(start <= cursor && cursor < start + MATRIX_WINDOW);
+                assert!(start + MATRIX_WINDOW <= colours);
+            }
+        }
+        assert_eq!(window_start(0, 256), 0);
+        assert_eq!(window_start(3, 256), 0);
+        assert_eq!(window_start(4, 256), 1);
+        assert_eq!(window_start(200, 256), 197);
+        assert_eq!(window_start(255, 256), 248);
+    }
+
+    #[test]
+    fn two_hundred_and_fifty_six_colours_show_a_window_with_the_real_indices() {
+        let state = state_with(Some(varied(256)));
+        let matrix = state.sim.rules().matrix().to_vec();
+        let mut controls = controls_for(&state);
+        controls.cursor = weight(200, 131);
+        let model = panel_model(&state, &controls);
+
+        assert_eq!(weight_spans(&model).len(), 64);
+        assert!(model.spans.len() < 200, "{}", model.spans.len());
+        let species = species_spans(&model);
+        let expected: Vec<(String, u8)> = (128u8..136)
+            .chain(197u8..205)
+            .map(|colour| (colour.to_string(), colour))
+            .collect();
+        assert_eq!(species, expected);
+
+        let chosen = selected(&model);
+        assert_eq!(chosen.len(), 1);
+        let value = matrix[200 * 256 + 131];
+        assert_eq!(chosen[0].text, format!("{value:+.2}"));
+        // Row 200 is the fourth row of the window, column 131 the fourth column.
+        assert!(std::ptr::eq(chosen[0], weight_spans(&model)[3 * 8 + 3]));
+
+        let text = model.text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 20);
+        assert_eq!(
+            lines[1],
+            "      128    129    130    131    132    133    134    135"
+        );
+        let row: Vec<String> = (128..136)
+            .map(|other| format!("{:+.2}", matrix[200 * 256 + other]))
+            .collect();
+        assert_eq!(lines[5], format!("200  {}", row.join("  ")));
+        assert!(text.contains(&format!(
+            "selected: force on colour 200 from colour 131 = {value:?}\n"
+        )));
+
+        // The far corner and the near corner stay inside the matrix.
+        controls.cursor = weight(255, 255);
+        let model = panel_model(&state, &controls);
+        assert_eq!(weight_spans(&model).len(), 64);
+        let species = species_spans(&model);
+        assert_eq!(species[0], ("248".to_owned(), 248));
+        assert_eq!(species[15], ("255".to_owned(), 255));
+        assert_eq!(selected(&model).len(), 1);
+        assert!(std::ptr::eq(selected(&model)[0], weight_spans(&model)[63]));
+
+        controls.cursor = weight(0, 0);
+        let model = panel_model(&state, &controls);
+        let species = species_spans(&model);
+        assert_eq!(species[0], ("0".to_owned(), 0));
+        assert_eq!(species[15], ("7".to_owned(), 7));
+        assert!(std::ptr::eq(selected(&model)[0], weight_spans(&model)[0]));
+    }
+
+    #[test]
+    fn on_a_parameter_the_matrix_window_stays_where_tab_returns_to() {
+        let host = MemoryHost::default();
+        let mut state = state_with(Some(varied(256)));
+        let mut controls = controls_for(&state);
+        controls.cursor = weight(200, 131);
+        let before = species_spans(&panel_model(&state, &controls));
+        apply_action(&mut state, &mut controls, &host, Action::ToggleFocus);
+        let model = panel_model(&state, &controls);
+        assert_eq!(species_spans(&model), before);
+        assert_eq!(weight_spans(&model).len(), 64);
+        assert_eq!(selected(&model).len(), 1);
+        assert_eq!(selected(&model)[0].text, "r_repel          25");
+    }
+
+    #[test]
+    fn paused_at_step_n_appears_only_while_paused() {
+        let mut state = state_with(Some(three_colours()));
+        let controls = controls_for(&state);
+        let first_line = |state: &SimState| {
+            let text = panel_model(state, &controls).text();
+            text.lines().next().unwrap().to_owned()
+        };
+
+        assert_eq!(first_line(&state), "rules: start     seed 7");
+        // Running: stepping does not change the model.
+        let running = panel_model(&state, &controls);
+        for _ in 0..12 {
+            state.sim.step();
+        }
+        assert_eq!(panel_model(&state, &controls), running);
+        assert!(!panel_model(&state, &controls).text().contains("PAUSED"));
+
+        state.paused = true;
+        assert_eq!(
+            first_line(&state),
+            "rules: start     seed 7     PAUSED at step 12"
+        );
+        state.sim.step();
+        assert_eq!(
+            first_line(&state),
+            "rules: start     seed 7     PAUSED at step 13"
+        );
+
+        state.paused = false;
+        assert_eq!(first_line(&state), "rules: start     seed 7");
+    }
+
+    #[test]
+    fn edited_appears_after_a_nudge_and_the_name_follows_the_origin() {
+        let host = MemoryHost::default();
+        let mut state = state_with(None);
+        let mut controls = controls_for(&state);
+        let first_line = |state: &SimState, controls: &Controls| {
+            let text = panel_model(state, controls).text();
+            text.lines().next().unwrap().to_owned()
+        };
+
+        assert_eq!(
+            first_line(&state, &controls),
+            "rules: random per seed     seed 7"
+        );
+        assert!(!panel_model(&state, &controls).text().contains("(edited)"));
+
+        // A fine nudge always has room to move one way or the other.
+        let before = state.sim.rules().clone();
+        apply_action(
+            &mut state,
+            &mut controls,
+            &host,
+            Action::Nudge(Direction::Up, Step::Fine),
+        );
+        if state.sim.rules() == &before {
+            apply_action(
+                &mut state,
+                &mut controls,
+                &host,
+                Action::Nudge(Direction::Down, Step::Fine),
+            );
+        }
+        assert_ne!(state.sim.rules(), &before);
+        assert_eq!(
+            first_line(&state, &controls),
+            "rules: random 7 (edited)     seed 7"
+        );
+        // The status line shows what the nudge did.
+        let text = panel_model(&state, &controls).text();
+        assert!(text.contains(&format!("\n{}\n", controls.status)), "{text}");
+        assert!(
+            controls
+                .status
+                .starts_with("force on colour 0 from colour 0 = ")
+        );
+
+        // Randomise needs two presses over unsaved edits; then the edit mark goes.
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(first_line(&state, &controls), "rules: random 8     seed 7");
+
+        // A named rule set, edited and paused: all three marks on one line.
+        let mut state = state_with(Some(three_colours()));
+        let mut controls = controls_for(&state);
+        apply_action(
+            &mut state,
+            &mut controls,
+            &host,
+            Action::Nudge(Direction::Up, Step::Coarse),
+        );
+        state.paused = true;
+        assert_eq!(
+            first_line(&state, &controls),
+            "rules: start (edited)     seed 7     PAUSED at step 0"
+        );
+    }
+
+    #[test]
+    fn an_oddly_named_rule_set_is_shown_in_ascii_on_one_line_and_cut_short() {
+        let state = state_with(Some(three_colours()));
+        let plain = panel_model(&state, &controls_for(&state)).text();
+        let first_line = |name: &str| {
+            let controls = Controls::new(7, Some(name.to_owned()), Vec::new(), String::new());
+            let text = panel_model(&state, &controls).text();
+            assert!(text.is_ascii(), "{name:?}");
+            assert!(!text.contains('\t'), "{name:?}");
+            assert_eq!(text.lines().count(), plain.lines().count(), "{name:?}");
+            // The origin keeps the real name: only the display changes.
+            assert_eq!(
+                controls.origin,
+                Origin::Named {
+                    name: name.to_owned()
+                }
+            );
+            text.lines().next().unwrap().to_owned()
+        };
+        assert_eq!(first_line("caf\u{e9}"), "rules: caf?     seed 7");
+        assert_eq!(first_line("\u{89c4}\u{5219}"), "rules: ??     seed 7");
+        assert_eq!(first_line("two\nlines"), "rules: two?lines     seed 7");
+        assert_eq!(first_line("tab\there"), "rules: tab?here     seed 7");
+        assert_eq!(
+            first_line(&"x".repeat(250)),
+            format!("rules: {}...     seed 7", "x".repeat(37))
+        );
+        assert_eq!(
+            first_line(&"x".repeat(40)).len(),
+            "rules:      seed 7".len() + 40
+        );
+        assert_eq!(first_line("flocks"), "rules: flocks     seed 7");
+    }
+
+    #[test]
+    fn the_status_line_is_shown_in_ascii_on_one_line_and_not_cut() {
+        let state = state_with(Some(three_colours()));
+        let mut controls = controls_for(&state);
+        let plain = panel_model(&state, &controls).text();
+        let long = "p".repeat(120);
+        for (status, shown) in [
+            (
+                "saved /home/zo\u{eb}/saved-rules/caf--001.toml".to_owned(),
+                "saved /home/zo?/saved-rules/caf--001.toml".to_owned(),
+            ),
+            (
+                "save failed: no\nsuch\tdirectory \u{89c4}".to_owned(),
+                "save failed: no?such?directory ?".to_owned(),
+            ),
+            (format!("saved {long}"), format!("saved {long}")),
+        ] {
+            controls.status = status.clone();
+            let model = panel_model(&state, &controls);
+            let text = model.text();
+            assert!(text.is_ascii(), "{status:?}");
+            assert_eq!(text.lines().count(), plain.lines().count(), "{status:?}");
+            assert!(text.contains(&format!("\n{shown}\n")), "{status:?}: {text}");
+            let style = status_style(&status);
+            assert!(
+                model
+                    .spans
+                    .iter()
+                    .any(|span| span.text.contains(&shown) && span.style == style),
+                "{status:?}"
+            );
+            assert_eq!(controls.status, status, "the controls keep the real text");
+        }
+    }
+
+    #[test]
+    fn a_failure_on_the_status_line_has_the_error_style() {
+        let state = state_with(Some(three_colours()));
+        let mut controls = controls_for(&state);
+        let status_span = |controls: &Controls| {
+            let model = panel_model(&state, controls);
+            model
+                .spans
+                .iter()
+                .find(|span| span.text.contains(&controls.status))
+                .unwrap()
+                .clone()
+        };
+
+        assert_eq!(status_span(&controls).style, SpanStyle::Plain);
+        for failure in ["save failed: no room", "error: bad start-up"] {
+            controls.status = failure.to_owned();
+            let span = status_span(&controls);
+            assert_eq!(span.text, failure);
+            assert_eq!(span.style, SpanStyle::Error);
+            assert!(!span.selected);
+        }
+        // An empty status keeps its line and adds no empty span.
+        controls.status.clear();
+        let model = panel_model(&state, &controls);
+        assert!(model.spans.iter().all(|span| !span.text.is_empty()));
+        assert_eq!(model.text().lines().count(), 15);
+    }
+
+    #[test]
+    fn the_model_is_a_pure_function_of_its_arguments() {
+        let state = state_with(None);
+        let controls = controls_for(&state);
+        assert_eq!(
+            panel_model(&state, &controls),
+            panel_model(&state, &controls)
+        );
+    }
+
+    #[test]
+    fn span_colours_match_the_dots_and_the_highlight_is_dark_on_light() {
+        let span = |style, selected| PanelSpan {
+            text: "x".to_owned(),
+            style,
+            selected,
+        };
+        for colours in [3usize, 6, 256] {
+            for colour in [0u8, 1, 2] {
+                let drawn = span_colour(&span(SpanStyle::Species(colour), false), colours);
+                assert_eq!(
+                    drawn.to_linear().to_f32_array(),
+                    species_colour(colour, colours)
+                );
+            }
+        }
+        let positive = span_colour(&span(SpanStyle::Positive, false), 6).to_srgba();
+        assert!(positive.green > positive.red && positive.green > positive.blue);
+        let negative = span_colour(&span(SpanStyle::Negative, false), 6).to_srgba();
+        assert!(negative.red > negative.green && negative.red > negative.blue);
+        for style in [
+            SpanStyle::Plain,
+            SpanStyle::Positive,
+            SpanStyle::Negative,
+            SpanStyle::Dim,
+        ] {
+            assert_eq!(span_colour(&span(style, true), 6), Color::BLACK);
+        }
+        assert!(SELECTED_BACKGROUND.to_srgba().green > 0.8);
+    }
+
+    /// Design 2.10: the mean time of one `panel_model` call, for the verifier to run in
+    /// release. The bar is under 0.1 ms per call; it is asserted only in a release build.
+    #[test]
+    #[ignore = "timing; run with --release -- --ignored --nocapture"]
+    fn panel_model_timing() {
+        for colours in [6usize, 256] {
+            let state = state_with(Some(varied(colours)));
+            let mut controls = controls_for(&state);
+            controls.cursor = weight(colours - 1, colours / 2);
+            let calls = 10_000u32;
+            let start = std::time::Instant::now();
+            let mut spans = 0usize;
+            for _ in 0..calls {
+                spans += std::hint::black_box(panel_model(&state, &controls))
+                    .spans
+                    .len();
+            }
+            let mean_ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(calls);
+            println!(
+                "panel_model, {colours} colours: {mean_ms:.5} ms per call ({} spans)",
+                spans / calls as usize
+            );
+            if !cfg!(debug_assertions) {
+                assert!(mean_ms < 0.1, "{colours} colours: {mean_ms} ms");
+            }
+        }
+    }
+
+    // --- through the app ---
+
+    fn headless(rules: Option<RuleSet>) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            // One fixed step per frame, so "idle" frames are frames in which the
+            // simulation moves.
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(
+                16_667,
+            )))
+            .insert_resource(HostRes(Box::new(MemoryHost::default())))
+            .add_plugins((
+                SimPlugin {
+                    config: small(),
+                    seed: SEED,
+                    rules: rules.clone(),
+                },
+                ControlsPlugin {
+                    seed: SEED,
+                    named: rules.map(|_| "start".to_owned()),
+                    library: vec![LibraryEntry {
+                        name: "three".to_owned(),
+                        rules: three_colours(),
+                    }],
+                    status: "library: test".to_owned(),
+                    warnings: Vec::new(),
+                },
+                PanelPlugin,
+            ));
+        app.update();
+        app
+    }
+
+    /// Presses the keys for one frame, the way Bevy's input system would report a tap.
+    fn tap(app: &mut App, pressed: &[KeyCode]) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for &key in pressed {
+            keys.press(key);
+        }
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for &key in pressed {
+            keys.release(key);
+        }
+        keys.clear();
+    }
+
+    fn root(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<PanelRoot>>()
+            .single(world)
+            .unwrap()
+    }
+
+    /// The span entities in the order the panel shows them.
+    fn span_entities(app: &mut App) -> Vec<Entity> {
+        let root = root(app);
+        app.world()
+            .get::<Children>(root)
+            .map(|children| children.iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// The text the entities show: the root's own text followed by its spans in order.
+    fn drawn_text(app: &mut App) -> String {
+        let root = root(app);
+        let mut text = app.world().get::<Text>(root).unwrap().0.clone();
+        for entity in span_entities(app) {
+            text.push_str(&app.world().get::<TextSpan>(entity).unwrap().0);
+        }
+        text
+    }
+
+    fn model_now(app: &App) -> PanelModel {
+        panel_model(
+            app.world().resource::<SimState>(),
+            app.world().resource::<Controls>(),
+        )
+    }
+
+    #[test]
+    fn the_plugin_spawns_one_root_at_the_top_left_with_the_model_as_spans() {
+        let mut app = headless(Some(three_colours()));
+        let world = app.world_mut();
+        assert_eq!(
+            world
+                .query_filtered::<(), With<PanelRoot>>()
+                .iter(world)
+                .count(),
+            1
+        );
+        let root = root(&mut app);
+        let world = app.world();
+        let node = world.get::<Node>(root).unwrap();
+        assert_eq!(node.position_type, PositionType::Absolute);
+        assert_eq!(node.left, Val::Px(8.0));
+        assert_eq!(node.top, Val::Px(8.0));
+        assert_eq!(node.padding, UiRect::all(Val::Px(6.0)));
+        let background = world.get::<BackgroundColor>(root).unwrap().0.to_srgba();
+        assert_eq!(
+            (background.red, background.green, background.blue),
+            (0.0, 0.0, 0.0)
+        );
+        assert!(background.alpha > 0.0 && background.alpha < 1.0);
+        assert_eq!(
+            world.get::<TextLayout>(root).unwrap().linebreak,
+            LineBreak::NoWrap
+        );
+        assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Inherited));
+
+        // One entity per span of the model, in order, with the model's text and colours.
+        let model = model_now(&app);
+        let entities = span_entities(&mut app);
+        assert_eq!(entities.len(), model.spans.len());
+        let world = app.world();
+        let mut highlighted = 0;
+        for (entity, span) in entities.iter().zip(&model.spans) {
+            assert_eq!(world.get::<TextSpan>(*entity).unwrap().0, span.text);
+            assert_eq!(
+                world.get::<TextColor>(*entity).unwrap().0,
+                span_colour(span, 3)
+            );
+            let background = world.get::<TextBackgroundColor>(*entity);
+            assert_eq!(background.is_some(), span.selected, "{span:?}");
+            if let Some(background) = background {
+                assert_eq!(background.0, SELECTED_BACKGROUND);
+                highlighted += 1;
+            }
+        }
+        assert_eq!(highlighted, 1);
+        assert_eq!(drawn_text(&mut app), model.text());
+        assert!(drawn_text(&mut app).starts_with("rules: start     seed 7\n"));
+        // Every `TextSpan` in the world belongs to the panel.
+        let world = app.world_mut();
+        let all = world.query::<&TextSpan>().iter(world).count();
+        assert_eq!(all, entities.len());
+    }
+
+    #[test]
+    fn a_hundred_idle_frames_leave_the_span_entities_alone_and_one_nudge_replaces_them() {
+        let mut app = headless(Some(three_colours()));
+        let before = span_entities(&mut app);
+        assert!(!before.is_empty());
+        let steps = app.world().resource::<SimState>().sim.step_count();
+        let text = drawn_text(&mut app);
+
+        for _ in 0..100 {
+            app.update();
+        }
+        // The simulation ran; the panel's entities are the very same ones.
+        assert!(app.world().resource::<SimState>().sim.step_count() > steps + 50);
+        assert_eq!(span_entities(&mut app), before);
+        assert_eq!(drawn_text(&mut app), text);
+
+        tap(&mut app, &[KeyCode::Equal]);
+        let after = span_entities(&mut app);
+        assert!(!after.is_empty());
+        for entity in &before {
+            assert!(!after.contains(entity), "{entity:?} was kept");
+            assert!(app.world().get_entity(*entity).is_err(), "{entity:?} lives");
+        }
+        let world = app.world_mut();
+        let all = world.query::<&TextSpan>().iter(world).count();
+        assert_eq!(all, after.len());
+        let shown = drawn_text(&mut app);
+        assert_eq!(shown, model_now(&app).text());
+        assert!(
+            shown.starts_with("rules: start (edited)     seed 7\n"),
+            "{shown}"
+        );
+        assert!(shown.contains("\n 0   +0.50  +0.70  -0.50\n"), "{shown}");
+        assert!(shown.contains("\nforce on colour 0 from colour 0 = 0.5\n"));
+
+        // And then it is quiet again.
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(span_entities(&mut app), after);
+    }
+
+    #[test]
+    fn moving_the_cursor_and_pausing_redraw_the_panel() {
+        let mut app = headless(Some(three_colours()));
+        let before = span_entities(&mut app);
+        tap(&mut app, &[KeyCode::ArrowRight]);
+        let moved = span_entities(&mut app);
+        assert_ne!(moved, before);
+        assert!(drawn_text(&mut app).contains("selected: force on colour 0 from colour 1 = 0.7\n"));
+        let highlighted: Vec<String> = moved
+            .iter()
+            .filter(|entity| app.world().get::<TextBackgroundColor>(**entity).is_some())
+            .map(|entity| app.world().get::<TextSpan>(*entity).unwrap().0.clone())
+            .collect();
+        assert_eq!(highlighted, ["+0.70"]);
+
+        tap(&mut app, &[KeyCode::Space]);
+        let steps = app.world().resource::<SimState>().sim.step_count();
+        let first = drawn_text(&mut app).lines().next().unwrap().to_owned();
+        assert_eq!(
+            first,
+            format!("rules: start     seed 7     PAUSED at step {steps}")
+        );
+        // Paused frames are idle frames.
+        let paused = span_entities(&mut app);
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(span_entities(&mut app), paused);
+        // One step while paused shows the new count.
+        tap(&mut app, &[KeyCode::Period]);
+        let first = drawn_text(&mut app).lines().next().unwrap().to_owned();
+        assert_eq!(
+            first,
+            format!("rules: start     seed 7     PAUSED at step {}", steps + 1)
+        );
+    }
+
+    #[test]
+    fn a_library_switch_redraws_the_matrix_at_the_new_size() {
+        let mut app = headless(None);
+        assert_eq!(drawn_text(&mut app).lines().count(), 18);
+        assert!(drawn_text(&mut app).starts_with("rules: random per seed     seed 7\n"));
+        tap(&mut app, &[KeyCode::BracketRight]);
+        let shown = drawn_text(&mut app);
+        assert_eq!(shown.lines().count(), 15);
+        assert!(shown.starts_with("rules: three     seed 7\n"), "{shown}");
+        assert!(shown.contains("\nlibrary: three (1 of 1)\n"), "{shown}");
+    }
+
+    #[test]
+    fn h_hides_and_shows_the_root() {
+        let mut app = headless(Some(three_colours()));
+        let root = root(&mut app);
+        let visibility = |app: &App| *app.world().get::<Visibility>(root).unwrap();
+        assert_eq!(visibility(&app), Visibility::Inherited);
+        let spans = span_entities(&mut app);
+
+        tap(&mut app, &[KeyCode::KeyH]);
+        assert_eq!(visibility(&app), Visibility::Hidden);
+        assert!(!app.world().resource::<Controls>().panel_visible);
+        // Hiding changes nothing else: the same spans, the same simulation rules.
+        assert_eq!(span_entities(&mut app), spans);
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(visibility(&app), Visibility::Hidden);
+
+        // While hidden the model is still followed, so the panel is right when it returns.
+        tap(&mut app, &[KeyCode::ArrowDown]);
+        assert!(drawn_text(&mut app).contains("selected: force on colour 1 from colour 0"));
+
+        tap(&mut app, &[KeyCode::KeyH]);
+        assert_eq!(visibility(&app), Visibility::Inherited);
+        assert!(app.world().resource::<Controls>().panel_visible);
+        assert_eq!(
+            app.world().resource::<SimState>().sim.rules(),
+            &three_colours()
+        );
+    }
+}

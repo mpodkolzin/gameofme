@@ -89,9 +89,50 @@ pub struct SimState {
     pub sim: Simulation,
     pub seed: u64,
     pub config: SimConfig,
-    /// Rules loaded from a file, kept across restarts; `None` draws random rules per seed.
+    /// Pinned rules, kept across restarts; `None` draws random rules per seed.
     pub rules: Option<RuleSet>,
+    /// While true, `FixedUpdate` does not step.
+    pub paused: bool,
+    /// Goes up by one each time `sim` is replaced.
+    pub generation: u64,
 }
+
+/// The only places the app replaces the simulation or its rules. On any `Err` they leave
+/// `self` exactly as it was. While `rules` is `Some`, it equals `sim.rules()`.
+impl SimState {
+    /// Live edit: swaps the rules in the running simulation, then pins them. The particles
+    /// and the step count stay.
+    ///
+    /// The core refuses with `ColourOutOfRange` when a particle's colour is not below the
+    /// new colour count.
+    pub fn tweak_rules(&mut self, rules: RuleSet) -> Result<(), SimError> {
+        self.sim.set_rules(rules.clone())?;
+        self.rules = Some(rules);
+        Ok(())
+    }
+
+    /// Wholesale replacement: rebuilds from the current seed at step 0 and pins the rules.
+    pub fn replace_rules(&mut self, rules: RuleSet) -> Result<(), SimError> {
+        self.sim = build_simulation_with_rules(&self.config, self.seed, &rules)?;
+        self.rules = Some(rules);
+        self.generation = self.generation.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Rebuilds for `seed` with the pinned rules, or random rules when none are pinned.
+    pub fn restart(&mut self, seed: u64) -> Result<(), SimError> {
+        self.sim = build_for(&self.config, seed, self.rules.as_ref())?;
+        self.seed = seed;
+        self.generation = self.generation.wrapping_add(1);
+        Ok(())
+    }
+}
+
+/// The `Update` systems that may replace the simulation, its rules or its run state. Systems
+/// that read the simulation to draw it are ordered after this set, so the frame that handles
+/// a key already shows its effect.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SimWrites;
 
 /// Inserts [`SimState`] and steps it in `FixedUpdate`.
 pub struct SimPlugin {
@@ -110,10 +151,12 @@ impl Plugin for SimPlugin {
             seed: self.seed,
             config: self.config,
             rules: self.rules.clone(),
+            paused: false,
+            generation: 0,
         })
         .add_systems(Startup, configure_time)
         .add_systems(FixedUpdate, step_simulation)
-        .add_systems(Update, restart_on_key);
+        .add_systems(Update, restart_on_key.in_set(SimWrites));
     }
 }
 
@@ -126,23 +169,35 @@ fn configure_time(
     virt.set_max_delta(fixed.timestep() * MAX_STEPS_PER_FRAME);
 }
 
+/// One step per fixed timestep, none while paused. `FixedUpdate` itself keeps running during
+/// a pause, so no time piles up to be stepped in a burst on resume.
 fn step_simulation(mut state: ResMut<SimState>) {
+    if state.paused {
+        return;
+    }
     state.sim.step();
 }
 
-/// `R` restarts with the next seed, keeping rules that came from a file.
+/// The run-control keys: `R` restarts with the next seed and `Shift+R` with the same one,
+/// both keeping pinned rules; `Space` pauses and resumes; `.` takes one step while paused.
 pub(crate) fn restart_on_key(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<SimState>) {
-    if !keys.just_pressed(KeyCode::KeyR) {
-        return;
-    }
-    let seed = state.seed.wrapping_add(1);
-    match build_for(&state.config, seed, state.rules.as_ref()) {
-        Ok(sim) => {
-            state.sim = sim;
-            state.seed = seed;
+    if keys.just_pressed(KeyCode::KeyR) {
+        let seed = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            state.seed
+        } else {
+            state.seed.wrapping_add(1)
+        };
+        // The config already built once, so an error is not expected; `restart` then keeps
+        // the running simulation.
+        if let Err(err) = state.restart(seed) {
+            error!("restart with seed {seed} failed: {err:?}");
         }
-        // The config already built once, so this is not expected; keep the running simulation.
-        Err(err) => error!("restart with seed {seed} failed: {err:?}"),
+    }
+    if keys.just_pressed(KeyCode::Space) {
+        state.paused = !state.paused;
+    }
+    if keys.just_pressed(KeyCode::Period) && state.paused {
+        state.sim.step();
     }
 }
 
@@ -545,5 +600,452 @@ mod tests {
             let random = build_simulation(&small(), expected_seed).unwrap();
             assert_ne!(state.sim.rules().matrix(), random.rules().matrix());
         }
+    }
+
+    // --- run control ---
+
+    /// Presses the keys for one frame, the way Bevy's input system would report a tap.
+    fn tap(app: &mut App, pressed: &[KeyCode]) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for &key in pressed {
+            keys.press(key);
+        }
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for &key in pressed {
+            keys.release(key);
+        }
+        keys.clear();
+    }
+
+    fn state(app: &App) -> &SimState {
+        app.world().resource::<SimState>()
+    }
+
+    /// The invariant of the write contract: pinned rules are the rules in force.
+    fn assert_pinned_rules_are_in_force(app: &App) {
+        let state = state(app);
+        if let Some(pinned) = &state.rules {
+            assert_eq!(pinned, state.sim.rules());
+        }
+    }
+
+    /// Three colours with other weights and another friction than [`three_colours`].
+    fn other_three_colours() -> RuleSet {
+        RuleSet::new(
+            3,
+            vec![-0.25, 0.5, 0.0, 1.0, -1.0, 0.125, 0.0, 0.75, -0.5],
+            Params {
+                friction: 1.5,
+                ..Params::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_new_state_is_running_at_generation_zero() {
+        for app in [headless(), headless_with_rules(three_colours())] {
+            assert!(!state(&app).paused);
+            assert_eq!(state(&app).generation, 0);
+            assert_pinned_rules_are_in_force(&app);
+        }
+    }
+
+    #[test]
+    fn space_pauses_and_resuming_takes_one_step_per_update() {
+        let mut app = headless();
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(steps(&app), 3);
+
+        // The key is read in `Update`, after this frame's fixed step.
+        tap(&mut app, &[KeyCode::Space]);
+        assert!(state(&app).paused);
+        assert_eq!(steps(&app), 4);
+        let frozen = state(&app).sim.particles().clone();
+        for _ in 0..10 {
+            app.update();
+            assert_eq!(steps(&app), 4);
+        }
+        assert_eq!(state(&app).sim.particles(), &frozen);
+        assert_eq!(state(&app).generation, 0);
+
+        // Resume: the frame of the key press is still paused when its fixed step runs.
+        tap(&mut app, &[KeyCode::Space]);
+        assert!(!state(&app).paused);
+        assert_eq!(steps(&app), 4);
+        for expected in 5..=14 {
+            app.update();
+            assert_eq!(steps(&app), expected, "no burst after the pause");
+        }
+    }
+
+    #[test]
+    fn a_long_pause_in_slow_frames_leaves_no_backlog() {
+        let mut app = headless();
+        app.update();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+        app.world_mut().resource_mut::<SimState>().paused = true;
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(steps(&app), 0);
+        app.world_mut().resource_mut::<SimState>().paused = false;
+        // Ten paused seconds are not owed: a resumed frame takes what any slow frame takes.
+        app.update();
+        assert_eq!(steps(&app), u64::from(MAX_STEPS_PER_FRAME));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        assert_eq!(steps(&app), u64::from(MAX_STEPS_PER_FRAME));
+    }
+
+    #[test]
+    fn holding_space_toggles_once() {
+        let mut app = headless();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        app.update();
+        for _ in 0..5 {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            assert!(keys.pressed(KeyCode::Space));
+            app.update();
+            assert!(state(&app).paused);
+        }
+    }
+
+    #[test]
+    fn period_takes_one_step_when_paused_and_none_when_running() {
+        let mut app = headless();
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(steps(&app), 3);
+
+        // Running, with time stopped so the fixed schedule adds nothing: the key does nothing.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        tap(&mut app, &[KeyCode::Period]);
+        assert_eq!(steps(&app), 3);
+
+        // Running at the fixed rate: the frame takes its one step and no second one.
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        tap(&mut app, &[KeyCode::Period]);
+        assert_eq!(steps(&app), 4);
+
+        tap(&mut app, &[KeyCode::Space]);
+        assert!(state(&app).paused);
+        assert_eq!(steps(&app), 5);
+
+        // Paused: each press is one step of the core, the same step an unpaused run takes.
+        let mut twin = build_simulation(&small(), 7).unwrap();
+        for _ in 0..5 {
+            twin.step();
+        }
+        for expected in 6..=8 {
+            tap(&mut app, &[KeyCode::Period]);
+            twin.step();
+            assert_eq!(steps(&app), expected);
+            assert_eq!(state(&app).sim.particles(), twin.particles());
+            app.update();
+            assert_eq!(steps(&app), expected, "no step without a press");
+        }
+        assert!(state(&app).paused);
+        assert_eq!(state(&app).generation, 0);
+
+        // Holding the key is one step.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Period);
+        app.update();
+        for _ in 0..5 {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .clear();
+            app.update();
+        }
+        assert_eq!(steps(&app), 9);
+    }
+
+    #[test]
+    fn shift_r_restarts_with_the_same_seed() {
+        for shift in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+            let mut app = headless();
+            app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+            for _ in 0..4 {
+                app.update();
+            }
+            assert_eq!(steps(&app), 3);
+            let fresh = build_simulation(&small(), 7).unwrap();
+            assert_ne!(state(&app).sim.particles(), fresh.particles());
+
+            // Stop time so the restarted simulation is observed before it steps.
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+            tap(&mut app, &[shift, KeyCode::KeyR]);
+
+            let state = state(&app);
+            assert_eq!(state.seed, 7);
+            assert_eq!(state.generation, 1);
+            assert_eq!(state.sim.step_count(), 0);
+            assert_eq!(state.sim.particles(), fresh.particles());
+            assert_eq!(state.sim.rules(), fresh.rules());
+            assert!(state.rules.is_none(), "a restart pins nothing");
+            assert!(!state.paused);
+        }
+    }
+
+    #[test]
+    fn shift_r_keeps_pinned_rules_and_the_pause() {
+        let rules = three_colours();
+        let mut app = headless_with_rules(rules.clone());
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        for _ in 0..4 {
+            app.update();
+        }
+        tap(&mut app, &[KeyCode::Space]);
+        assert_eq!(steps(&app), 4);
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyR]);
+
+        let fresh = build_simulation_with_rules(&small(), 7, &rules).unwrap();
+        let state = state(&app);
+        assert_eq!(state.seed, 7);
+        assert_eq!(state.sim.step_count(), 0);
+        assert_eq!(state.sim.particles(), fresh.particles());
+        assert_eq!(state.rules.as_ref(), Some(&rules));
+        assert!(state.paused, "a restart does not resume");
+        assert_pinned_rules_are_in_force(&app);
+    }
+
+    #[test]
+    fn shift_alone_does_nothing() {
+        let mut app = headless();
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        app.update();
+        app.update();
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        assert_eq!(state(&app).seed, 7);
+        assert_eq!(state(&app).generation, 0);
+        assert!(!state(&app).paused);
+        assert_eq!(steps(&app), 2);
+    }
+
+    #[test]
+    fn generation_rises_when_the_simulation_is_replaced_and_not_on_a_tweak() {
+        let mut app = headless_with_rules(three_colours());
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        app.update();
+        app.update();
+        assert_eq!(state(&app).generation, 0, "stepping is not a replacement");
+
+        tap(&mut app, &[KeyCode::KeyR]);
+        assert_eq!(state(&app).generation, 1);
+        assert_eq!(state(&app).seed, 8);
+        assert_pinned_rules_are_in_force(&app);
+
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyR]);
+        assert_eq!(state(&app).generation, 2);
+        assert_eq!(state(&app).seed, 8);
+        assert_pinned_rules_are_in_force(&app);
+
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        assert_eq!(state_mut.replace_rules(other_three_colours()), Ok(()));
+        assert_eq!(state_mut.generation, 3);
+        assert_pinned_rules_are_in_force(&app);
+
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        assert_eq!(state_mut.tweak_rules(three_colours()), Ok(()));
+        assert_eq!(state_mut.generation, 3);
+        assert_pinned_rules_are_in_force(&app);
+
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        assert_eq!(state_mut.restart(20), Ok(()));
+        assert_eq!(state_mut.generation, 4);
+        assert_eq!(state_mut.seed, 20);
+        assert_pinned_rules_are_in_force(&app);
+
+        tap(&mut app, &[KeyCode::Space]);
+        tap(&mut app, &[KeyCode::Period]);
+        assert_eq!(state(&app).generation, 4, "pause and step replace nothing");
+    }
+
+    #[test]
+    fn tweak_rules_keeps_the_particles_and_the_step_count_and_pins_the_rules() {
+        let mut app = headless_with_rules(three_colours());
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        for _ in 0..6 {
+            app.update();
+        }
+        assert_eq!(steps(&app), 5);
+        let before = state(&app).sim.particles().clone();
+
+        let new = other_three_colours();
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        assert_eq!(state_mut.tweak_rules(new.clone()), Ok(()));
+
+        let state = state(&app);
+        assert_eq!(state.sim.particles(), &before);
+        assert_eq!(state.sim.step_count(), 5);
+        assert_eq!(state.sim.rules(), &new);
+        assert_eq!(state.rules.as_ref(), Some(&new));
+        assert_eq!(state.seed, 7);
+        assert_eq!(state.generation, 0);
+        assert_pinned_rules_are_in_force(&app);
+
+        // The next step uses the new rules: it is the step a twin with those rules takes.
+        let mut twin = Simulation::new(
+            SimWorld::new(1600.0, 900.0).unwrap(),
+            new,
+            before,
+            1.0_f32 / 60.0,
+        )
+        .unwrap();
+        twin.step();
+        app.update();
+        assert_eq!(steps(&app), 6);
+        assert_eq!(
+            app.world().resource::<SimState>().sim.particles(),
+            twin.particles()
+        );
+    }
+
+    #[test]
+    fn tweak_rules_pins_rules_that_were_random() {
+        let mut app = headless();
+        let mut matrix = state(&app).sim.rules().matrix().to_vec();
+        matrix[1] = if matrix[1] == 0.5 { -0.5 } else { 0.5 };
+        let new = RuleSet::new(6, matrix, Params::default()).unwrap();
+        assert!(state(&app).rules.is_none());
+
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        assert_eq!(state_mut.tweak_rules(new.clone()), Ok(()));
+        assert_eq!(state(&app).rules.as_ref(), Some(&new));
+        assert_pinned_rules_are_in_force(&app);
+
+        // Pinned now: `R` keeps them instead of drawing the next seed's random rules.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        tap(&mut app, &[KeyCode::KeyR]);
+        let state = state(&app);
+        assert_eq!(state.seed, 8);
+        assert_eq!(state.sim.rules(), &new);
+        let fresh = build_simulation_with_rules(&small(), 8, &new).unwrap();
+        assert_eq!(state.sim.particles(), fresh.particles());
+        assert_pinned_rules_are_in_force(&app);
+    }
+
+    #[test]
+    fn tweak_rules_with_too_few_colours_is_refused_and_changes_nothing() {
+        // Unpinned (six random colours) and pinned (six colours from a rule set).
+        let six = build_simulation(&small(), 3).unwrap().rules().clone();
+        for mut app in [headless(), headless_with_rules(six)] {
+            app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+            for _ in 0..4 {
+                app.update();
+            }
+            let particles = state(&app).sim.particles().clone();
+            let rules = state(&app).sim.rules().clone();
+            let pinned = state(&app).rules.clone();
+            assert!(particles.colours().iter().any(|&colour| colour >= 3));
+
+            let mut state_mut = app.world_mut().resource_mut::<SimState>();
+            assert_eq!(
+                state_mut.tweak_rules(three_colours()),
+                Err(SimError::ColourOutOfRange)
+            );
+
+            let state = state(&app);
+            assert_eq!(state.sim.particles(), &particles);
+            assert_eq!(state.sim.rules(), &rules);
+            assert_eq!(state.rules, pinned);
+            assert_eq!(state.sim.step_count(), 3);
+            assert_eq!(state.seed, 7);
+            assert_eq!(state.generation, 0);
+            assert!(!state.paused);
+            assert_pinned_rules_are_in_force(&app);
+        }
+    }
+
+    #[test]
+    fn replace_rules_rebuilds_from_the_current_seed_with_the_new_colour_count() {
+        let mut app = headless();
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        for _ in 0..4 {
+            app.update();
+        }
+        tap(&mut app, &[KeyCode::KeyR]);
+        assert_eq!(state(&app).seed, 8);
+        app.update();
+        assert_eq!(steps(&app), 1);
+
+        let rules = three_colours();
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        assert_eq!(state_mut.replace_rules(rules.clone()), Ok(()));
+
+        let mut fresh = build_simulation_with_rules(&small(), 8, &rules).unwrap();
+        let state = state(&app);
+        assert_eq!(state.seed, 8);
+        assert_eq!(state.generation, 2);
+        assert_eq!(state.sim.step_count(), 0);
+        assert_eq!(state.sim.rules(), &rules);
+        assert_eq!(state.rules.as_ref(), Some(&rules));
+        assert_eq!(state.sim.particles().len(), 50);
+        assert!(
+            state
+                .sim
+                .particles()
+                .colours()
+                .iter()
+                .all(|&colour| colour < 3)
+        );
+        assert_eq!(state.sim.particles(), fresh.particles());
+        assert_eq!(state.sim.world(), fresh.world());
+        assert_eq!(state.sim.dt().to_bits(), fresh.dt().to_bits());
+        assert_pinned_rules_are_in_force(&app);
+
+        // From here the run is the one `--rules` gives for this seed.
+        for _ in 0..30 {
+            app.update();
+            fresh.step();
+        }
+        let state = app.world().resource::<SimState>();
+        assert_eq!(state.sim.step_count(), 30);
+        assert_eq!(state.sim.particles(), fresh.particles());
+    }
+
+    #[test]
+    fn a_failed_replacement_or_restart_changes_nothing() {
+        let mut app = headless_with_rules(three_colours());
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        for _ in 0..4 {
+            app.update();
+        }
+        let particles = state(&app).sim.particles().clone();
+
+        // A config that cannot build is not expected in the app; it is the way to an `Err`.
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        state_mut.config.world_width = 0.0;
+        assert!(state_mut.replace_rules(other_three_colours()).is_err());
+        assert!(state_mut.restart(8).is_err());
+        assert!(state_mut.restart(7).is_err());
+
+        let state = state(&app);
+        assert_eq!(state.sim.particles(), &particles);
+        assert_eq!(state.sim.step_count(), 3);
+        assert_eq!(state.sim.rules(), &three_colours());
+        assert_eq!(state.rules.as_ref(), Some(&three_colours()));
+        assert_eq!(state.seed, 7);
+        assert_eq!(state.generation, 0);
+        assert_pinned_rules_are_in_force(&app);
+
+        // The keys report the failure and keep the simulation running.
+        tap(&mut app, &[KeyCode::KeyR]);
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyR]);
+        let state = app.world().resource::<SimState>();
+        assert_eq!(state.seed, 7);
+        assert_eq!(state.generation, 0);
+        assert_eq!(state.sim.step_count(), 5);
     }
 }

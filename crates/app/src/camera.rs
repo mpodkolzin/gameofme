@@ -42,6 +42,24 @@ pub fn pan_offset(cursor_delta: Vec2, world_per_pixel: f32) -> Vec2 {
     }
 }
 
+/// World units per logical pixel for an `AutoMin` projection at `scale`.
+///
+/// `window` is the window's size in logical pixels and `min` the projection's minimum visible
+/// size in world units. This repeats Bevy's `AutoMin` rule (`OrthographicProjection::update`
+/// in `bevy_camera`), so it does not depend on the projection's stored area, which Bevy only
+/// refreshes in `PostUpdate` and which is therefore stale in the frame of a zoom.
+///
+/// A window with no width or no height gives a value that is not finite; `pan_offset` turns
+/// that into no movement.
+pub fn world_per_pixel(window: Vec2, min: Vec2, scale: f32) -> f32 {
+    if window.x * min.y > min.x * window.y {
+        // The window is wider than the minimum area: the height is the limit.
+        min.y / window.y * scale
+    } else {
+        min.x / window.x * scale
+    }
+}
+
 /// Spawns the camera and handles pan, zoom and reset.
 pub struct CameraPlugin;
 
@@ -100,7 +118,17 @@ fn pan_zoom_camera(
         ortho.scale = zoom_scale(ortho.scale, scroll.delta.y, scroll.unit);
     }
     if let Some(cursor_delta) = drag {
-        let offset = pan_offset(cursor_delta, ortho.area.width() / window.width());
+        // The scale is the one after this frame's zoom, so a scroll and a drag in one frame
+        // agree with what the next frame draws.
+        let per_pixel = match ortho.scaling_mode {
+            ScalingMode::AutoMin {
+                min_width,
+                min_height,
+            } => world_per_pixel(window.size(), Vec2::new(min_width, min_height), ortho.scale),
+            // Not used by this app's camera: the area Bevy computed for the last frame.
+            _ => ortho.area.width() / window.width(),
+        };
+        let offset = pan_offset(cursor_delta, per_pixel);
         transform.translation.x += offset.x;
         transform.translation.y += offset.y;
     }
@@ -196,6 +224,71 @@ mod tests {
         assert_eq!(pan_offset(Vec2::new(4.0, -6.0), 0.0), Vec2::ZERO);
     }
 
+    const WINDOW: Vec2 = Vec2::new(1280.0, 720.0);
+    const MIN: Vec2 = Vec2::new(1680.0, 945.0);
+
+    #[test]
+    fn world_per_pixel_for_the_default_window_and_world() {
+        // Window and minimum have the same shape, so both rules give 1680 / 1280.
+        assert_eq!(world_per_pixel(WINDOW, MIN, 1.0), 1.3125);
+        assert_eq!(world_per_pixel(WINDOW, MIN, 0.5), 0.65625);
+        assert_eq!(world_per_pixel(WINDOW, MIN, 4.0), 5.25);
+    }
+
+    #[test]
+    fn world_per_pixel_in_a_tall_window_uses_the_width_rule() {
+        // 840x1000: the width is the limit, 1680 / 840. The height rule would give 0.945.
+        let tall = Vec2::new(840.0, 1000.0);
+        assert_eq!(world_per_pixel(tall, MIN, 1.0), 2.0);
+        assert_eq!(world_per_pixel(tall, MIN, 0.5), 1.0);
+    }
+
+    #[test]
+    fn world_per_pixel_in_a_wide_window_uses_the_height_rule() {
+        // 2000x472.5: the height is the limit, 945 / 472.5. The width rule would give 0.84.
+        let wide = Vec2::new(2000.0, 472.5);
+        assert_eq!(world_per_pixel(wide, MIN, 1.0), 2.0);
+        assert_eq!(world_per_pixel(wide, MIN, 0.25), 0.5);
+    }
+
+    #[test]
+    fn world_per_pixel_matches_the_area_bevy_computes() {
+        use bevy::camera::CameraProjection;
+        for (window, scale) in [
+            (WINDOW, 1.0),
+            (Vec2::new(840.0, 1000.0), 0.5),
+            (Vec2::new(2000.0, 500.0), 2.0),
+            (Vec2::new(333.0, 777.0), 0.3),
+        ] {
+            let mut ortho = OrthographicProjection {
+                scaling_mode: ScalingMode::AutoMin {
+                    min_width: MIN.x,
+                    min_height: MIN.y,
+                },
+                scale,
+                ..OrthographicProjection::default_2d()
+            };
+            ortho.update(window.x, window.y);
+            let from_area = ortho.area.width() / window.x;
+            let ours = world_per_pixel(window, MIN, scale);
+            assert!(
+                (ours - from_area).abs() <= from_area * 1e-5,
+                "window {window}, scale {scale}: {ours} against {from_area}"
+            );
+        }
+    }
+
+    #[test]
+    fn world_per_pixel_of_a_window_with_no_size_does_not_pan() {
+        let delta = Vec2::new(3.0, -2.0);
+        for window in [Vec2::ZERO, Vec2::new(0.0, 720.0), Vec2::new(1280.0, 0.0)] {
+            let per_pixel = world_per_pixel(window, MIN, 1.0);
+            assert!(!per_pixel.is_finite(), "window {window}: {per_pixel}");
+            assert_eq!(pan_offset(delta, per_pixel), Vec2::ZERO);
+            assert_eq!(pan_offset(Vec2::ZERO, per_pixel), Vec2::ZERO);
+        }
+    }
+
     #[test]
     fn exactly_one_camera_is_spawned_centred_on_the_world() {
         let mut app = App::new();
@@ -255,23 +348,7 @@ mod tests {
             ));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.update();
-        refresh_projection(&mut app);
         app
-    }
-
-    /// Recomputes the projection's area for the window, as Bevy's camera system does each
-    /// frame in the real app: 1680x945 world units at scale 1.
-    fn refresh_projection(app: &mut App) {
-        use bevy::camera::CameraProjection;
-        let world = app.world_mut();
-        let mut projection = world
-            .query_filtered::<&mut Projection, With<Camera2d>>()
-            .single_mut(world)
-            .expect("exactly one Camera2d");
-        let Projection::Orthographic(ortho) = &mut *projection else {
-            panic!("the camera is not orthographic");
-        };
-        ortho.update(1280.0, 720.0);
     }
 
     /// The camera's translation and projection scale.
@@ -422,7 +499,6 @@ mod tests {
     fn dragging_covers_less_world_when_zoomed_in() {
         let mut app = headless();
         set_view(&mut app, 800.0, 450.0, 0.5);
-        refresh_projection(&mut app);
         // 840 world units across 1280 pixels: 0.65625 world units per pixel.
         set_cursor(&mut app, Some(Vec2::new(100.0, 100.0)));
         hold_left_button(&mut app, true);
@@ -430,6 +506,55 @@ mod tests {
         set_cursor(&mut app, Some(Vec2::new(116.0, 108.0)));
         app.update();
         assert_eq!(view(&mut app), (Vec3::new(789.5, 455.25, 0.0), 0.5));
+    }
+
+    #[test]
+    fn a_scroll_and_a_drag_in_one_frame_pan_by_the_new_scale() {
+        let mut app = headless();
+        set_cursor(&mut app, Some(Vec2::new(100.0, 100.0)));
+        hold_left_button(&mut app, true);
+        app.update();
+
+        // One frame: one line of scroll (scale 1 to exp(-0.1)) and a drag of 16 pixels right
+        // and 8 pixels down.
+        set_cursor(&mut app, Some(Vec2::new(116.0, 108.0)));
+        scroll_frame(&mut app, 1.0, MouseScrollUnit::Line);
+        let (translation, scale) = view(&mut app);
+        assert!((scale - 0.904_837_4).abs() < 1e-6, "scale {scale}");
+        // 1.3125 world units per pixel at scale 1, times the new scale: 21 * 0.9048374 left
+        // and 10.5 * 0.9048374 up. At the old scale it would be 779 and 460.5.
+        assert!(
+            (translation.x - 780.998_4).abs() < 1e-3,
+            "x {}",
+            translation.x
+        );
+        assert!(
+            (translation.y - 459.500_8).abs() < 1e-3,
+            "y {}",
+            translation.y
+        );
+        assert_eq!(translation.z, 0.0);
+    }
+
+    #[test]
+    fn dragging_in_a_tall_window_uses_the_width_rule() {
+        let mut app = headless();
+        {
+            let world = app.world_mut();
+            world
+                .query_filtered::<&mut Window, With<PrimaryWindow>>()
+                .single_mut(world)
+                .expect("exactly one primary window")
+                .resolution
+                .set(840.0, 1000.0);
+        }
+        // 1680 world units across 840 pixels: 2 world units per pixel.
+        set_cursor(&mut app, Some(Vec2::new(100.0, 100.0)));
+        hold_left_button(&mut app, true);
+        app.update();
+        set_cursor(&mut app, Some(Vec2::new(116.0, 108.0)));
+        app.update();
+        assert_eq!(view(&mut app), (Vec3::new(768.0, 466.0, 0.0), 1.0));
     }
 
     #[test]

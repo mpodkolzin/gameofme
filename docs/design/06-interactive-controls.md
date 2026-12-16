@@ -1,6 +1,6 @@
 # Milestone 6 design: interactive controls
 
-Status: design, not built. Written 2026-12-15 by the architect; amended the same day (see Amendments).
+Status: built, verified and reviewed; window check pending. Written 2026-12-15 by the architect; amended the same day (see Amendments). Nobody has seen the panel or pressed a key in the real window; the checklist is section 3.2.
 
 Goal (from `BACKLOG.md` section 6): edit the interaction matrix and parameters live in the app, randomise, switch between library rule sets, and save the current rule set to a file. **Done when** a rule set tuned by hand in the app can be saved and then scored by `gameofme-run`.
 
@@ -20,6 +20,42 @@ Goal (from `BACKLOG.md` section 6): edit the interaction matrix and parameters l
 Everything else is as first written: the keyboard-and-panel UI, the `Action` layer, `edit.rs`, the write contract, pause and step, the leftovers, and the window checklist.
 
 Milestone 6 adds no dependency, no web tool, no `index.html` and no workflow.
+
+**2026-12-15, as built.** Tasks 1 to 6 of section 4 are in the code. The sections below are the design as written and were not rewritten; where the code departs from them, this list is right and the text is not. Only the window checklist (3.2) was corrected in place. Each item was read in the code.
+
+Controls and editing (1.5, 1.6, 2.5):
+
+- **The rule seed follows the app's seed while nothing is pinned.** 2.5 has it count from the launch seed. As built, `apply_action` first sets `rule_seed` and the origin to the current seed whenever no rules are pinned. So after an unpinned `R` from seed 7 to seed 8, a save is named `random-8-...`, and the first `N` draws rule seed 9, not the matrix already on screen. Once rules are pinned the number no longer follows `R`.
+- **A nudge at a limit is a no-op.** Nothing is pinned, `(edited)` is not set, and the status reads `<what> stays at <value>`, for example `r_peak stays at 75.0`.
+- **`library_index` starts empty** even when `--rules` names a library file, so the first `]` goes to the first entry and the first `[` to the last.
+- **`Controls` has two more fields:** `rule_seed` (the seed of the last random draw; `Origin::Named` has nowhere to keep it) and `parked` (the place `Tab` returns to in the other half of the panel).
+- **"Down" on a loaded value too large for a grid step** (one grid step is smaller than the gap between neighbouring `f32` values, or the value does not fit in thousandths) jumps straight to the row's fixed cap. Otherwise it could never be lowered. "Up" leaves such a value where it is, as 1.5 says.
+- Status lines the text does not spell out: a nudge gives `<what> = <value>`, a library switch `library: <name> (<i> of <n>)`, randomise `random weights, rule seed <N>`, an empty library `the library is empty`.
+
+Start-up (1.11):
+
+- **`AppSetup` has `warnings`**, one line per library file that did not load. No logger exists while `setup_from_args` runs, so a `Startup` system of `ControlsPlugin` logs them with `warn!`.
+- **`--help` wins over other argument mistakes** on the line (`--help --bogus` is help, exit 0), and nothing is loaded when help is asked for. `AppArgs` carries a `help` field for it. The argument straight after `--rules` is always its value. A non-UTF-8 argument is still an error even beside `--help`, because the host reads the arguments before they are parsed.
+
+The panel (1.10, 2.10):
+
+- **The matrix window above 8 colours is derived from the cursor, not scrolled:** `panel_model` is pure and keeps no scroll position, so the window starts three before the cursor's index, kept inside the matrix.
+- A weight of exactly zero is dim, not green or red.
+- A parameter row is one span, so the highlight covers the name and the value.
+- Lines do not wrap (`LineBreak::NoWrap`). The font is 14 px. The selected span is black on near-white. The status line is in the error colour only when it starts with `error:` or `save failed:`.
+- About 104 spans at six colours, not about 70 (2.10). The verifier measured `panel_model` in release at 0.0099 ms for 6 colours and 0.0144 ms for 256, under the 0.1 ms bar.
+- The first line separates its parts with five spaces, as the layout in 1.10 shows; checklist item 1 had two.
+
+Saving (1.8):
+
+- `render_numbered` compares the read-back file by `f32` bits, which is stricter than `==` (it tells `-0.0` from `0.0`); a mismatch is `InvalidData`.
+- All 999 names taken is an `AlreadyExists` error.
+
+After verification, a fix round took three findings. All three changes were in the code when this entry was written; the fix round's own tests had not been rerun by the writer of this entry.
+
+- **Fixed after verification: the displayed rule-set name is ASCII and bounded.** The panel's first line and the library status show a name through `controls::display_name`: every character outside printable ASCII becomes `?`, and a name longer than 40 characters is cut and ends in `...`. The status line as a whole is shown as printable ASCII too. This is display only: the origin, the base of a save and the saved file keep the real name.
+- **Fixed after verification: any other key press cancels a pending discard** (1.6 said "any other action"). `R`, `Shift+R`, `Space`, `.`, `F` and keys bound to nothing now cancel it as well, and the warning is cleared from the status line. A modifier key alone and idle frames do not cancel it.
+- **Fixed after verification: `save_numbered` skips taken names without rendering.** As 1.8 orders it, the file was rendered and parsed back once per number already taken; the verifier measured about 37 ms per taken number for a 256-colour rule set. Now a name that something already holds (seen with `symlink_metadata`, so a dangling link counts) is passed over before anything is rendered, and `create_new` remains the guard against two programs saving at once.
 
 ## 0. Summary
 
@@ -665,21 +701,21 @@ No headless behaviour metric applies to the milestone itself: it changes how rul
 
 For a person. Run `cargo run -p gameofme -- 7` from the repository root. Report each failed item with the seed, the fps and steps/s from the title, and one sentence.
 
-1. A panel is at the top left: a first line `rules: random per seed  seed 7`, a 6x6 grid of signed numbers, six parameters, a status line reading `library: 10 entries`, and two lines of keys. The columns line up.
+1. A panel is at the top left: a first line `rules: random per seed     seed 7` (five spaces before `seed`), a 6x6 grid of signed numbers, six parameters, a status line reading `library: 10 entries`, and two lines of keys. The columns line up.
 2. Row and column numbers 0 to 5 are coloured red, yellow, green, cyan, blue, magenta, matching the dots. Positive weights are green, negative red.
 3. One cell is highlighted. The arrows move the highlight and stop at the edges. The `selected:` line names the two colours and the value.
-4. Press `=` several times on a cell between two colours you can see together. The number rises by 0.1 per press and stops at +1.00; those two colours visibly draw together. `-` reverses it and stops at -1.00. With `Shift`, the step is 0.01. The first line now ends `(edited)`.
+4. Press `=` several times on a cell between two colours you can see together. The number rises by 0.1 per press and stops at +1.00; those two colours visibly draw together. The first press on a random weight lands on the 0.1 grid, so it may move by slightly more or less than 0.1. `-` reverses it and stops at -1.00. With `Shift`, the step is 0.01. The first line now reads `rules: random 7 (edited)     seed 7`.
 5. Press `Tab`. The highlight moves to the parameters. Lower `friction` to 0.5: everything speeds up. Raise `r_peak` until it stops; it stops at the value of `r_attract`. Lower `r_peak` until it stops; it stops at `r_repel`.
 6. Press `Space`. The dots freeze, the first line shows `PAUSED at step N`, and the title's steps/s falls to 0. Press `.` five times: the dots move a little each time and N rises by 5. Change a weight while paused, then `Space`: the motion resumes without a jump.
 7. Press `Shift+R`. The dots return to the same scatter as at the start of this seed, the title still says seed 7, and your edited numbers are still in the panel.
 8. Press `R`. The title says seed 8, the scatter is new, and the panel's numbers have not changed.
-9. Press `S`. The status line reads `saved saved-rules/random-7-001.toml`. Press `S` again: `already saved as ...`. The file exists.
-10. Press `]`. Because step 4 left edits, the status says there are unsaved edits only if you changed something after saving; otherwise the first line becomes `rules: archipelago`, the grid changes and the dots restart. Keep pressing `]`: the entries go in alphabetical order. At `sample` there are three colours and a 3x3 grid, and the highlight is still inside the grid. `[` goes back.
-11. On `herds`, change one weight, then press `N`. The status warns about unsaved edits and nothing else changes. Press `N` again: the grid fills with new numbers, the first line reads `rules: random 8` (or the next number), and the dots restart.
+9. Press `S`. The status line reads `saved saved-rules/random-7-001.toml` (the name keeps 7 although the title now says seed 8: the edit in item 4 pinned the rules of seed 7). Press `S` again: `already saved as saved-rules/random-7-001.toml`. The file exists.
+10. Press `]`. Because step 4 left edits, the status says there are unsaved edits only if you changed something after saving; otherwise the first line begins `rules: archipelago`, the status reads `library: archipelago (1 of 10)`, the grid changes and the dots restart. Keep pressing `]`: the entries go in alphabetical order. At `sample` there are three colours and a 3x3 grid, and the highlight is still inside the grid. `[` goes back.
+11. On `herds`, change one weight, then press `N`. The status reads `unsaved edits: S saves, the same key again discards` and nothing else changes. Press `N` again: the grid fills with new numbers, the first line begins `rules: random 8`, the status reads `random weights, rule seed 8`, and the dots restart.
 12. Press `H`: the panel disappears and the whole world is visible. `H` again brings it back.
 13. Watch the title for a minute with the panel shown, pressing `=` and `-` now and then: steps/s stays between 58 and 62.
 14. Zoom in with the scroll wheel while dragging. The world stays under the cursor without a jump. `F` still resets the view, and dragging over the panel still pans.
-15. Quit. Run `cargo run -q --release -p gameofme-runner -- saved-rules/random-7-001.toml`. It prints JSON with five seeds. Then run `cargo run -p gameofme -- 7 --rules saved-rules/random-7-001.toml`: the panel shows the numbers you saved, and the first line reads `rules: random-7-001`.
+15. Quit. Run `cargo run -q --release -p gameofme-runner -- saved-rules/random-7-001.toml`. It prints JSON with five seeds. Then run `cargo run -p gameofme -- 7 --rules saved-rules/random-7-001.toml`: the panel shows the numbers you saved, and the first line begins `rules: random-7-001`.
 16. Run `cargo run -p gameofme -- --help`. It prints the usage and the key list and no window opens.
 
 There is no browser checklist in this milestone. A draft for the web milestone is in 6.10.

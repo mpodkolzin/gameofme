@@ -47,14 +47,18 @@ Design: `docs/design/02-rendering.md`. Closed on 2026-12-10: a person ran the 12
 checklist (design section 3.2) and confirmed every item, and the reviewer found nothing
 blocking.
 
-Left from the review, none of it urgent; pick up when the app is next touched (milestone 6):
+Left from the review. All three were closed in the code by milestone 6 (2026-12-15), by
+tests; none has been confirmed at the window:
 
-- Zooming and dragging in the same frame pans by the pre-zoom scale for that one frame,
-  because Bevy recomputes the projection area in `PostUpdate`. It does not accumulate.
-- `main.rs` wiring has no automated test: passing the wrong seed or dropping a plugin would
-  pass the suite. Extracting `fn build_app(seed) -> App` would make it testable.
-- The pan-under-zoom test sets the projection area by hand, so only the window proves that
-  Bevy fills it in before the camera system reads it.
+- Closed: zooming and dragging in the same frame panned by the pre-zoom scale for that one
+  frame, because Bevy recomputes the projection area in `PostUpdate`. `camera::world_per_pixel`
+  now computes the figure from the window size and the scale after this frame's zoom; a test
+  scrolls and drags in one frame.
+- Closed: `main.rs` wiring had no automated test. `setup_from_args` and `add_game` were
+  extracted, and a headless test builds the whole game with a seed and the sample rules and
+  finds the seed, the rules, one camera, one particle mesh and one panel.
+- Closed: the pan-under-zoom test set the projection area by hand. The camera no longer reads
+  the stored area for its `AutoMin` projection, and the test helper that faked it is deleted.
 
 Draw the core's particles in the Bevy app, coloured by species, stepping at a fixed rate
 independent of frame rate. Pan and zoom.
@@ -148,9 +152,12 @@ Left over, none of it urgent:
   particles times steps is not.
 - **Loader.** A named pipe with no writer blocks in `open`. A hostile file under the 4 MiB
   cap can use about 160 MB while parsing.
-- **App.** A non-UTF-8 argument panics; `--help` is reported as an unknown flag with the usage
-  line. No automated test shows that `main` passes the loaded rules to the plugin; only the
-  window does.
+- **App.** Closed by milestone 6 (2026-12-15), all three. A non-UTF-8 argument used to panic:
+  the arguments are now read with `args_os`, and it gives one `error:` line and exit code 1.
+  `--help` used to be an unknown flag: `--help` and `-h` now print the usage and the key list
+  and exit 0 before any window. No test showed that `main` passes the loaded rules to the
+  plugin: `main` now only calls `setup_from_args` and `add_game`, and a headless test follows
+  a `--rules` value through both into `SimState`.
 - **Runner as a library.** `Report` keeps aggregates only, not the time series; a worker panic
   propagates as a panic; a failed build of one seed does not stop the others early.
 - **Cluster defaults** rest on random rule sets at one density and one world shape.
@@ -281,16 +288,73 @@ and the metrics that characterise it.
   different target behaviour at once.
 - **Harness feature:** worktrees, so parallel agents do not edit the same checkout.
 
-## 6. Interactive controls (in progress: design under way)
+## 6. Interactive controls (built, verified and reviewed; window check pending)
 
 Started on 2026-12-15 while milestone 5 waits for its window check. The design is
-`docs/design/06-interactive-controls.md` (not built). On 2026-12-15 the user took the default on all six open
-questions in its section 5: keyboard and the built-in text panel with no UI crate,
+`docs/design/06-interactive-controls.md`; where the code departs from it is listed in the
+design's amendment "2026-12-15, as built". On 2026-12-15 the user took the default on all six
+open questions in its section 5: keyboard and the built-in text panel with no UI crate,
 `saved-rules/` ignored by git, `R` unchanged until the first edit, the runner as a
 dev-dependency of the app's tests, the proposed step sizes, and a directory scan for the
-library. The milestone is native only; the web build is milestone 7b. The `orchestrator` agent definition exists
-(`.claude/agents/orchestrator.md`); implementation is meant to be run from a session started
-with `claude --agent orchestrator`.
+library. The milestone is native only; the web build is milestone 7b. Implementation was run
+from a session started with `claude --agent orchestrator`
+(`.claude/agents/orchestrator.md`).
+
+Built, verified and reviewed on 2026-12-15; the code is in the working tree, uncommitted.
+**Not done:** nobody has seen the panel or pressed a key in the real window. The milestone
+closes when a person has run the 16-item window checklist in section 3.2 of the design and
+reported each item.
+
+What was built (design section 4, tasks 1 to 6):
+
+- A text panel at the top left showing the matrix, the six parameters, the cursor, a status
+  line and the keys; keys to move the cursor and nudge a value on a decimal grid, draw new
+  random weights (`N`), step through the library (`]` and `[`), save (`S`), pause (`Space`),
+  single-step (`.`), restart with the same seed (`Shift+R`) and hide the panel (`H`).
+  `cargo run -p gameofme -- --help` lists them.
+- The `Host` trait (`crates/app/src/host.rs`) as the one platform seam, with `NativeHost` and
+  a test-only `MemoryHost`. `load_dir`, `render_numbered` and `save_numbered` in
+  `crates/rules`. Nothing changed in `crates/sim`.
+- Saves go to `saved-rules/<base>-NNN.toml`, git-ignored, never overwritten.
+- The window title's step rate now detects a restart by `SimState::generation`, not by a
+  changed seed, so a same-seed restart does not produce a wrong reading.
+- The leftovers of milestones 2 and 4 that touch the app are closed; see those sections.
+- **Pause and single step: decided and built now** (design 2.8), with the app's own `paused`
+  flag in `SimState` and not `Time<Virtual>::pause`. `FixedUpdate` keeps running during a
+  pause, so there is no burst of steps on resume.
+
+Verification and review (from the verifier's and reviewer's reports in the harness log, task
+`interactive-controls`, #1724 to #1744):
+
+- The "done when" is proved headlessly: a rule set nudged and saved through key presses was
+  scored by `gameofme-run`, with byte-identical JSON on a second run. A test in the app does
+  the same in-process through `gameofme_runner::run`.
+- `panel_model` in release: 0.0099 ms at 6 colours and 0.0144 ms at 256, against the design's
+  bar of 0.1 ms.
+- The reviewer found nothing blocking. The verifier found three defects, which went to a fix
+  round: the panel showed a `--rules` file stem raw (non-ASCII, a line break); a pending
+  discard of unsaved edits survived `R`, `Shift+R`, `Space` and `.`; and `save_numbered`
+  rendered the file once per number already taken. All three changes are in the code and are
+  described in the design's "as built" amendment.
+
+Known and deferred:
+
+- A rule file whose stem is longer than about 246 bytes loads but cannot be saved: the save's
+  file name is too long. The status line reports it.
+- Nudging a value up and back down leaves `(edited)` set, and so leaves the unsaved-edits
+  guard armed.
+- A failed restart (`R`, `Shift+R`) is logged with `error!` but not shown on the status line.
+  It is not expected to happen: the same config already built once.
+- `=`, `-`, `[` and `]` are physical key positions, so the legends differ on non-US keyboards.
+- A loaded parameter far above its limit stays put on "up" (an edit never moves a value
+  further out of range); "down" brings it to the limit.
+- `SimState::tweak_rules` accepts a rule set with more colours than the simulation has; the
+  core refuses only fewer. No key can reach it: a nudge keeps the colour count.
+- `help_text` names `saved-rules/` and `PATH` from platform-free code; the web milestone must
+  move that wording behind the host.
+- Not tested: `save_numbered` removing its file after a failed write, two programs saving at
+  once, the camera's fallback for a scaling mode other than `AutoMin`, and `Space` and `.` in
+  one frame.
 
 Edit the matrix and parameters live in the app, randomise, switch between library rule sets,
 and save the current rule set to a file.
@@ -367,8 +431,9 @@ Defaults were set so work could continue. None has been confirmed by the user.
   particles.
 - **Spawn colours.** Random per particle, so counts per colour vary slightly by seed.
 - **Overlapping particles.** Two at exactly the same point exert no force on each other.
-- **Rendering defaults.** No pause key yet, and dots at an edge are not repeated on the
-  opposite side.
+- **Rendering defaults.** Dots at an edge are not repeated on the opposite side. The pause
+  key that used to be listed here was decided in milestone 6: `Space` pauses and `.` takes
+  one step while paused (built 2026-12-15, not yet tried at the window).
 
 Closed: **matrix orientation.** The architect read the reference project's force loop in
 milestone 4; its rows are the moved particle, the same as our `weight(subject, other)`.

@@ -21,11 +21,16 @@ uses a spatial grid, and rule files load in the app and in a headless runner tha
 metrics. Milestone 5 (the rule library) is built, verified and reviewed, with the window check
 pending: nine entries in `rules/`, indexed with their figures in `rules/LIBRARY.md`, each with
 a box of metric ranges in `crates/runner/tests/rule_library.rs`. A person has not yet looked
-at any of the nine entries. A person last looked at the window on
+at any of the nine entries. Milestone 6 (interactive controls) is built, verified and reviewed
+as of 2026-12-15, with its window check pending too: the app has a text panel showing the
+matrix and parameters, keys to edit them live, randomise, switch library entries, save, pause
+and single-step. Nobody has seen the panel or pressed a key in the real window; everything
+known about it comes from headless tests. The 16-item checklist for a person is section 3.2 of
+`docs/design/06-interactive-controls.md`. A person last looked at the window on
 2026-12-12 and confirmed that the app draws a rule file (three colours for `rules/sample.toml`,
-kept across `R`, and `still.toml` coming to rest); the full controls checklist was last run on
-2026-12-10. Agents cannot see the window, so any change to what is drawn needs a person to look
-again. Update this section as milestones land.
+kept across `R`, and `still.toml` coming to rest); the full controls checklist of milestone 2
+was last run on 2026-12-10. Agents cannot see the window, so any change to what is drawn needs
+a person to look again. Update this section as milestones land.
 
 - `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
   `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour
@@ -39,16 +44,30 @@ again. Update this section as milestones land.
 - `crates/rules` (`gameofme-rules`): rule files in TOML: `parse`, `load`, `to_toml`. Uses
   `serde` and `toml`. It checks shape and version only; values are validated by the core. The
   format reference is `rules/README.md`, and `rules/` is the rule library directory.
+  `load_dir` lists and loads a directory's rule files, `render_numbered` gives the file name
+  and text of a numbered save without touching a file, and `save_numbered` writes the first
+  free `<base>-NNN.toml` and never overwrites.
 - `crates/runner` (`gameofme-runner`, binary `gameofme-run`): steps a rule file over several
   seeds and prints metrics as one JSON document, byte-identical for the same build and
   arguments. `run()` is a library function so later code can score rule sets in-process. Uses
   `serde` and `serde_json`. Third-party dependencies are allowed in these two crates only.
 - `crates/app` (`gameofme`): the Bevy 0.20 front end. It owns a `Simulation` in the `SimState`
   resource, steps it in `FixedUpdate` at 60 Hz (at most 2 steps per frame), and redraws one
-  mesh from the core's arrays each frame. Modules: `simulation`, `render`, `camera`, `hud`.
-  It contains no simulation logic: its only writes to the core are `step()` and replacing the
-  whole simulation on restart. `--rules PATH` loads a rule file; without it the app draws
-  random rules exactly as before. Default setup is 1,000 particles, 6 colours, a 1600x900 world.
+  mesh from the core's arrays each frame. Modules: `simulation`, `render`, `camera`, `hud`,
+  `host`, `edit` (pure, no Bevy: step sizes and limits of an edit), `controls` (keys to
+  `Action`s, applied by `apply_action`) and `panel` (the read-only text panel, built by the pure
+  `panel_model`). Everything that differs between a desktop and a browser (arguments, what
+  `--rules` names, the library, saving) is behind the `Host` trait in `host.rs`; `NativeHost`
+  is the only shipped implementation, and tests use a file-less `MemoryHost`.
+  It contains no simulation logic, and makes three kinds of write to the core: `step()`;
+  replacing the whole simulation (`SimState::restart` and `SimState::replace_rules`); and
+  `Simulation::set_rules`, only inside `SimState::tweak_rules`. The rule set in force is always
+  `sim.rules()`; an edit builds a whole candidate with `RuleSet::new` and swaps it in. A nudge
+  keeps the particles; a library switch or randomise rebuilds from the current seed at step 0.
+  `--rules PATH` loads a rule file; without it the app draws random rules per seed, as before,
+  until the first edit, switch or randomise pins the rules. The library is `rules/`, read once
+  at start-up relative to the working directory. The app's tests have `gameofme-runner` as a
+  dev-dependency. Default setup is 1,000 particles, 6 colours, a 1600x900 world.
   Measured grid step in that world: 1.1 ms at 1,000 particles, 4.7 ms at 2,000 and 35 ms at
   5,000 (a 60 Hz step has 16.7 ms), so the count could rise to about 2,000 to 3,000; raising
   it changes the picture and needs a person at the window.
@@ -116,6 +135,7 @@ Bevy changes its API between releases. Check signatures against the version in `
 cargo run -p gameofme                       # open the app window, seed 1
 cargo run -p gameofme -- 42                 # a specific seed
 cargo run -p gameofme -- 42 --rules rules/sample.toml   # the app with a rule file
+cargo run -p gameofme -- --help             # usage and the key list; opens no window
 cargo run -q --release -p gameofme-runner -- rules/sample.toml   # metrics as JSON, 5 seeds, about 2.5 s
 cargo run -q --release -p gameofme-runner -- rules/sample.toml --seeds 1-3 --steps 500 --burn-in 300 --particles 300 --world 876x493   # quick: same density, about 15 times less work
 cargo run -q --release -p gameofme-runner -- rules/sample.toml --steps 0   # the spawn alone: the no-structure baseline
@@ -124,11 +144,34 @@ cargo test -p gameofme-sim                  # core only; fast, does not build Be
 cargo test --release -p gameofme-runner --test rule_library -- --ignored --nocapture   # the full-size library suite, ignored by default; about 5 minutes on 8 cores; run it when crates/sim or rules/ changes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+cargo check -p gameofme --target wasm32-unknown-unknown   # a gate on every change to the app; proves it compiles for the browser, not that it runs there
 cargo bench -p gameofme-sim --bench step    # step time, grid against all-pairs; about 35 s
 ```
 
-In the app: left-drag pans, scroll zooms, `F` resets the view, `R` restarts with the next seed.
-The window title shows the seed, particle count, fps and steps per second.
+The keys in the app, as `--help` prints them:
+
+```
+arrows        move the cursor over the matrix or the parameters
+Tab           switch the cursor between the matrix and the parameters
+= / -         raise / lower the selected value
+Shift+= / -   the same in fine steps
+N             new random weights, restart at this seed
+] / [         next / previous library rule set, restart at this seed
+S             save the rule set to saved-rules/
+Space         pause or resume
+.             one step, while paused
+R             restart with the next seed
+Shift+R       restart with the same seed
+H             hide or show the panel
+F             reset the view
+left-drag     pan
+scroll        zoom
+```
+
+The window title shows the seed, particle count, fps and steps per second. Run the app from the
+repository root: the library (`rules/`) and the saves are relative to the working directory.
+`S` writes `saved-rules/<base>-NNN.toml` (git-ignored, never overwritten); a saved file is an
+ordinary rule file and can be given to the runner or to `--rules`.
 
 The first build compiles Bevy and takes several minutes; later builds are incremental.
 Before reporting work as done, run the tests and clippy and state the actual result.

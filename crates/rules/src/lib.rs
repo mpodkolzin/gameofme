@@ -37,9 +37,10 @@
 //! # Ok::<(), gameofme_rules::RuleFileError>(())
 //! ```
 
+use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
-use std::fs::File;
-use std::io::{self, Read as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use gameofme_sim::{Params, RuleSet, SimError};
@@ -404,4 +405,198 @@ pub fn to_toml(file: &RuleFile) -> String {
         let _ = writeln!(out, "{key} = {}", number(value));
     }
     out
+}
+
+/// Every `*.toml` regular file in `dir` whose name does not start with a dot, sorted by file
+/// name, each with the result of [`load`]. `Err` only when the directory cannot be listed.
+///
+/// The extension is matched exactly, so `x.TOML` is not a rule file. A directory named
+/// `x.toml` is left out; a symbolic link is followed, and an entry whose kind cannot be found
+/// out (a dangling link, say) is kept so that its [`load`] error reports it. Nothing below
+/// `dir` is searched. Each path is `dir` joined with the file name.
+///
+/// A file that does not load is an `Err` entry in the list and not a failure of the call: the
+/// caller decides whether to skip it or to stop.
+pub fn load_dir(dir: &Path) -> io::Result<Vec<(PathBuf, Result<RuleFile, RuleFileError>)>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let hidden = name.as_encoded_bytes().first() == Some(&b'.');
+        if hidden || Path::new(&name).extension() != Some(OsStr::new("toml")) {
+            continue;
+        }
+        // `metadata` follows links. Only a positive "not a regular file" leaves an entry out.
+        if fs::metadata(dir.join(&name)).is_ok_and(|metadata| !metadata.is_file()) {
+            continue;
+        }
+        names.push(name);
+    }
+    names.sort();
+    Ok(names
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(name);
+            let loaded = load(&path);
+            (path, loaded)
+        })
+        .collect())
+}
+
+/// The highest number [`save_numbered`] uses in a file name.
+const LAST_SAVE_NUMBER: u32 = 999;
+
+/// Refuses a base that is not one or more of `a-z`, `0-9` and `-`.
+fn check_base(base: &str) -> io::Result<()> {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if base.is_empty() || !base.chars().all(allowed) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "invalid base name {base:?}: it must be one or more of the characters a-z, \
+                 0-9 and -"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The file name `<base>-NNN.toml`, without checking `base` or `number`. The one place the
+/// name is built: [`render_numbered`] returns this string and [`save_numbered`] looks for it.
+fn numbered_file_name(base: &str, number: u32) -> String {
+    format!("{base}-{number:03}.toml")
+}
+
+/// The file name `<base>-NNN.toml` and the TOML text of a rule file named `<base>-NNN`.
+///
+/// Pure: touches no file. `base` must be one or more of `a-z`, `0-9` and `-`, and `number`
+/// must be from 1 to 999; anything else is [`io::ErrorKind::InvalidInput`]. `NNN` is `number`
+/// with leading zeros.
+///
+/// The text is [`to_toml`]'s. It is parsed back before it is returned, and text that does not
+/// give the same name, description and rule set is an [`io::ErrorKind::InvalidData`] error, so
+/// whatever is returned can be saved without loss.
+pub fn render_numbered(
+    base: &str,
+    number: u32,
+    description: &str,
+    rules: &RuleSet,
+) -> io::Result<(String, String)> {
+    check_base(base)?;
+    if !(1..=LAST_SAVE_NUMBER).contains(&number) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid save number {number}: it must be from 1 to {LAST_SAVE_NUMBER}"),
+        ));
+    }
+
+    let name = format!("{base}-{number:03}");
+    let file = RuleFile {
+        name: name.clone(),
+        description: description.to_owned(),
+        rules: rules.clone(),
+    };
+    let text = to_toml(&file);
+    let lossy = |detail: String| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the text written for {name} does not read back as the same rule file: {detail}"
+            ),
+        )
+    };
+    match parse(&text) {
+        Ok(read_back) if same_file(&read_back, &file) => {
+            Ok((numbered_file_name(base, number), text))
+        }
+        Ok(_) => Err(lossy("a value changed".to_owned())),
+        Err(error) => Err(lossy(error.to_string())),
+    }
+}
+
+/// Whether two rule files are the same bit for bit: `==` on a weight would call `0.0` and
+/// `-0.0` equal.
+fn same_file(a: &RuleFile, b: &RuleFile) -> bool {
+    let bits = |rules: &RuleSet| -> Vec<u32> {
+        let params = rules.params();
+        rules
+            .matrix()
+            .iter()
+            .copied()
+            .chain([
+                params.r_repel,
+                params.r_peak,
+                params.r_attract,
+                params.force_strength,
+                params.friction,
+                params.max_speed,
+            ])
+            .map(f32::to_bits)
+            .collect()
+    };
+    a.name == b.name
+        && a.description == b.description
+        && a.rules.colours() == b.rules.colours()
+        && bits(&a.rules) == bits(&b.rules)
+}
+
+/// Writes `rules` to the first free `dir/<base>-NNN.toml`, NNN from 001 to 999, and returns
+/// the path. The file's `name` is its stem. Never overwrites.
+///
+/// `base` is checked as in [`render_numbered`], and the text is rendered and read back,
+/// before anything is created. `dir` is created if it is missing, with its parents. A name
+/// that something already holds (a file, a directory, a link, even one that points nowhere)
+/// is passed over without rendering anything, so the cost does not grow with the numbers
+/// taken: the text is rendered only for a number that looks free, which is once unless
+/// another program takes that name in the meantime. The file is opened so that the open
+/// fails when the name is taken, which makes two programs saving at once safe from each
+/// other; that too moves on to the next number. The bytes written are exactly
+/// [`render_numbered`]'s text for the number used.
+///
+/// If the write fails, the file this call created is removed and the error returned. When
+/// all 999 names are taken the error is [`io::ErrorKind::AlreadyExists`] and nothing is
+/// written.
+pub fn save_numbered(
+    dir: &Path,
+    base: &str,
+    description: &str,
+    rules: &RuleSet,
+) -> io::Result<PathBuf> {
+    // Before any path is built from it.
+    check_base(base)?;
+    let mut dir_made = false;
+    for number in 1..=LAST_SAVE_NUMBER {
+        // `symlink_metadata` does not follow links, so it also sees a link to nowhere. Any
+        // error (a missing directory, or anything worse) leaves the name to the steps
+        // below, which report what is wrong.
+        let path = dir.join(numbered_file_name(base, number));
+        if fs::symlink_metadata(&path).is_ok() {
+            continue;
+        }
+        // Rendered before the directory is made, so text that cannot be saved creates
+        // nothing.
+        let (file_name, text) = render_numbered(base, number, description, rules)?;
+        debug_assert_eq!(path.file_name(), Some(file_name.as_ref()));
+        if !dir_made {
+            fs::create_dir_all(dir)?;
+            dir_made = true;
+        }
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = file.write_all(text.as_bytes()).and_then(|()| file.flush()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        return Ok(path);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "every name from {base}-001.toml to {base}-{LAST_SAVE_NUMBER}.toml is taken in {}",
+            dir.display()
+        ),
+    ))
 }

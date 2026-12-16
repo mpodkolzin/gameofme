@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use crate::simulation::{SimState, restart_on_key};
+use crate::simulation::{SimState, SimWrites};
 
 /// Real seconds between title updates.
 const TITLE_INTERVAL_SECONDS: f32 = 0.5;
@@ -24,8 +24,8 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        // After the restart, so a title written on the frame that handles `R` shows the new seed.
-        app.add_systems(Update, update_title.after(restart_on_key));
+        // After the writes, so a title written on the frame that handles `R` shows the new seed.
+        app.add_systems(Update, update_title.after(SimWrites));
     }
 }
 
@@ -36,8 +36,9 @@ struct TitleStats {
     seconds: f32,
     /// Step count when the title was last written.
     last_steps: u64,
-    /// Seed when the title was last written; a different seed means a restart since then.
-    last_seed: Option<u64>,
+    /// `SimState::generation` when the title was last written; a different one means the
+    /// simulation was replaced since then, whether or not the seed changed.
+    last_generation: Option<u64>,
     /// The step rate last shown.
     steps_per_second: f32,
 }
@@ -45,7 +46,7 @@ struct TitleStats {
 /// Steps per second over an interval, or `None` when the simulation was restarted during it.
 ///
 /// A restart resets the step count, so the difference from the count before it is not a rate.
-/// A changed seed is the direct sign; a count that went backwards covers any other reset.
+/// A changed generation is the direct sign; a count that went backwards covers any other reset.
 fn measured_step_rate(steps: u64, last_steps: u64, restarted: bool, seconds: f32) -> Option<f32> {
     if restarted || steps < last_steps {
         return None;
@@ -66,7 +67,9 @@ fn update_title(
     }
     let steps = state.sim.step_count();
     let fps = stats.frames as f32 / stats.seconds;
-    let restarted = stats.last_seed.is_some_and(|seed| seed != state.seed);
+    let restarted = stats
+        .last_generation
+        .is_some_and(|generation| generation != state.generation);
     // Across a restart the rate cannot be measured, so the previous reading stays for one
     // interval instead of a misleading 0.
     let steps_per_second = measured_step_rate(steps, stats.last_steps, restarted, stats.seconds)
@@ -81,7 +84,7 @@ fn update_title(
         frames: 0,
         seconds: 0.0,
         last_steps: steps,
-        last_seed: Some(state.seed),
+        last_generation: Some(state.generation),
         steps_per_second,
     };
 }
@@ -240,6 +243,74 @@ mod tests {
         let second = title(&mut app);
         assert!(second.contains("seed 10 |"), "{second}");
         assert!(second.ends_with("| 33 steps/s"), "{second}");
+    }
+
+    /// Presses `Shift+R` for one frame: a restart that keeps the seed.
+    fn tap_shift_r(app: &mut App) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ShiftLeft);
+        keys.press(KeyCode::KeyR);
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::ShiftLeft);
+        keys.release(KeyCode::KeyR);
+        keys.clear();
+    }
+
+    #[test]
+    fn title_keeps_the_step_rate_across_a_same_seed_restart() {
+        let mut app = headless();
+        updates(&mut app, 18);
+        // Update 19 both restarts and writes the title, so the count kept for the next
+        // interval is 0 and cannot show a later reset by going backwards.
+        tap_shift_r(&mut app);
+        assert_eq!(
+            title(&mut app),
+            "gameofme | seed 9 | 20 particles | 17 fps | 33 steps/s"
+        );
+
+        // Restart again on update 20 with the same seed. By the write on update 28 the new
+        // simulation has taken 16 steps, which is not below 0: only the generation says the
+        // 16 steps are not a rate (they would read as 30 steps/s).
+        tap_shift_r(&mut app);
+        updates(&mut app, 8);
+        let state = app.world().resource::<SimState>();
+        assert_eq!(state.seed, 9);
+        assert_eq!(state.generation, 2);
+        assert_eq!(state.sim.step_count(), 16);
+        assert_eq!(
+            title(&mut app),
+            "gameofme | seed 9 | 20 particles | 17 fps | 33 steps/s"
+        );
+
+        // The interval after that is measured again.
+        updates(&mut app, 9);
+        assert_eq!(
+            title(&mut app),
+            "gameofme | seed 9 | 20 particles | 17 fps | 33 steps/s"
+        );
+    }
+
+    #[test]
+    fn title_shows_a_zero_step_rate_while_paused() {
+        let mut app = headless();
+        updates(&mut app, 10);
+        assert_eq!(
+            title(&mut app),
+            "gameofme | seed 9 | 20 particles | 19 fps | 33 steps/s"
+        );
+        app.world_mut().resource_mut::<SimState>().paused = true;
+        updates(&mut app, 9);
+        assert_eq!(
+            title(&mut app),
+            "gameofme | seed 9 | 20 particles | 17 fps | 0 steps/s"
+        );
+        app.world_mut().resource_mut::<SimState>().paused = false;
+        updates(&mut app, 9);
+        assert_eq!(
+            title(&mut app),
+            "gameofme | seed 9 | 20 particles | 17 fps | 33 steps/s"
+        );
     }
 
     #[test]

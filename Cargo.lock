@@ -2805,6 +2805,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "gameofme-rules",
+ "gameofme-runner",
  "gameofme-sim",
 ]
 

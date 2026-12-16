@@ -7,3 +7,7 @@ edition.workspace = true
 bevy = "0.20"
 gameofme-rules = { path = "../rules" }
 gameofme-sim = { path = "../sim" }
+
+[dev-dependencies]
+# For the one test that scores a rule set saved from the app (milestone 6's "done when").
+gameofme-runner = { path = "../runner" }

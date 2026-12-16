@@ -11,6 +11,18 @@ with the slug in lower case with hyphens, and its `name` is equal to the slug. `
 is the format sample and not an entry. Tests in `crates/runner/tests/rule_library.rs` check
 the names, and that the index has exactly one `## <slug>` heading per entry.
 
+**Saved rule sets go to `saved-rules/`, never here.** A rule set saved from the app is written
+to the directory `saved-rules/` under the working directory (created on the first save), by
+`gameofme_rules::save_numbered`. This directory is the curated library, and its tests reject
+any file that has no row of metric ranges; moving a saved file into it is a deliberate step
+with an index section and a metric box. A saved file is named `<base>-NNN.toml`: `<base>` is
+made only of `a-z`, `0-9` and `-` and says where the rule set came from (`herds`, `random-7`),
+and `NNN` is the first number from `001` to `999` not already taken for that base, so a save
+never overwrites a file. The file's `name` key equals its file name without `.toml`
+(`saved-rules/herds-001.toml` has `name = "herds-001"`). It is an ordinary rule file: load it
+with `--rules`, or give it to the runner. `gameofme_rules::load_dir` lists the rule files of a
+directory, which is how the app reads this library.
+
 ## Example
 
 A complete file (`rules/sample.toml`):
