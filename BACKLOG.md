@@ -17,6 +17,7 @@ loose and get refined when they come up.
 | 5 | Rule library | in progress |
 | 6 | Interactive controls | in progress |
 | 7 | Dynamic rules | planned |
+| 7b | Web build | planned |
 | 8 | Adaptive rules | planned |
 | 9 | Evolution | planned |
 
@@ -283,8 +284,11 @@ and the metrics that characterise it.
 ## 6. Interactive controls (in progress: design under way)
 
 Started on 2026-12-15 while milestone 5 waits for its window check. The design is
-`docs/design/06-interactive-controls.md` (not built; its five open questions in section 5
-await the user, each with a default). The `orchestrator` agent definition exists
+`docs/design/06-interactive-controls.md` (not built). On 2026-12-15 the user took the default on all six open
+questions in its section 5: keyboard and the built-in text panel with no UI crate,
+`saved-rules/` ignored by git, `R` unchanged until the first edit, the runner as a
+dev-dependency of the app's tests, the proposed step sizes, and a directory scan for the
+library. The milestone is native only; the web build is milestone 7b. The `orchestrator` agent definition exists
 (`.claude/agents/orchestrator.md`); implementation is meant to be run from a session started
 with `claude --agent orchestrator`.
 
@@ -308,6 +312,24 @@ and starts with a research and architecture pass.
 - **Agentic technique:** research before design. Several researchers survey prior work in
   parallel and the architect weighs their reports.
 - **Harness feature:** to be chosen when the milestone starts.
+
+## 7b. Web build
+
+Required by the user on 2026-12-15: the app must be hostable in a web browser (Bevy compiled to
+WebAssembly). Placed after milestone 7 by the user, so that core functionality comes first.
+Kept as 7b so that the numbers of milestones 8 and 9, used throughout the documents, do not
+move. Notes, findings checked against source and a task outline (W0 to W8) are in section 6 of
+`docs/design/06-interactive-controls.md`.
+
+- **Known so far:** the app passes `cargo check --target wasm32-unknown-unknown`, and that
+  check is a gate on every milestone 6 task. It has never been linked or opened in a browser.
+  Files, the command line and stderr do nothing there; milestone 6 puts them behind the `Host`
+  trait. Native and browser results are not guaranteed bit-identical.
+- **Worth doing early:** the spike (W0), building the unmodified app for the web and having a
+  person open it. About half an hour, no code, and its result could change the plan.
+- **Needs the user's approval when it starts:** web-only dependencies in the app (a change to
+  the dependency rule), the build tool, and a GitHub Pages workflow.
+- **Done when:** to be set when the milestone starts.
 
 ## 8. Adaptive rules
 

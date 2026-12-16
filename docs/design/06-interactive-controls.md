@@ -736,6 +736,8 @@ No task adds a dependency other than the dev-dependency of open question 4, writ
 
 Only what milestone 6 needs. Each has a default the work proceeds on if unanswered. Web decisions are in section 6.11.
 
+**Answered on 2026-12-15: the user took the default on all six.** The web build is its own milestone, placed after milestone 7 (`BACKLOG.md`, 7b).
+
 1. **A UI crate.** `bevy_egui` 0.43.2 works with Bevy 0.20 on paper and would give sliders and a clickable matrix for less code. It is a new third-party dependency in the app, which the project rules reserve for you. Seen from the browser: it does support wasm, but it brings `getrandom` into the wasm build, which the researcher expects to need a compiler flag (`getrandom_backend="wasm_js"`, unverified), where today's wasm build needs none. Default: no; keyboard and the built-in text panel, with the `Action` layer keeping egui possible.
 2. **Is `saved-rules/` tracked by git?** Default: add it to `.gitignore`. Saved files are working material, and the repository is public; a rule set worth keeping is promoted into `rules/` with a metric box. (This directory exists only natively; a browser save is a download.)
 3. **`R` while nothing is pinned.** Default: unchanged, random rules follow the seed until the first edit, switch or randomise. The alternative is that `R` always keeps the rules and `N` is the only way to new ones; it is simpler to explain and changes the default behaviour.
