@@ -15,7 +15,7 @@ loose and get refined when they come up.
 | 3 | Spatial hash | done |
 | 4 | Rule files, headless runner and metrics | done |
 | 5 | Rule library | in progress |
-| 6 | Interactive controls | in progress |
+| 6 | Interactive controls | done |
 | 7 | Dynamic rules | planned |
 | 7b | Web build | planned |
 | 8 | Adaptive rules | planned |
@@ -288,7 +288,7 @@ and the metrics that characterise it.
   different target behaviour at once.
 - **Harness feature:** worktrees, so parallel agents do not edit the same checkout.
 
-## 6. Interactive controls (built, verified and reviewed; window check pending)
+## 6. Interactive controls (done)
 
 Started on 2026-12-15 while milestone 5 waits for its window check. The design is
 `docs/design/06-interactive-controls.md`; where the code departs from it is listed in the
@@ -301,9 +301,9 @@ from a session started with `claude --agent orchestrator`
 (`.claude/agents/orchestrator.md`).
 
 Built, verified and reviewed on 2026-12-15; the code is in the working tree, uncommitted.
-**Not done:** nobody has seen the panel or pressed a key in the real window. The milestone
-closes when a person has run the 16-item window checklist in section 3.2 of the design and
-reported each item.
+Closed on 2026-12-15: a person ran the app, looked at the window and reported "ok, controls
+work". The 16 items of the window checklist in section 3.2 of the design were not reported
+one by one. This look does not cover the nine library entries of milestone 5.
 
 What was built (design section 4, tasks 1 to 6):
 

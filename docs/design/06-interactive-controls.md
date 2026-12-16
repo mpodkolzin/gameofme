@@ -1,6 +1,6 @@
 # Milestone 6 design: interactive controls
 
-Status: built, verified and reviewed; window check pending. Written 2026-12-15 by the architect; amended the same day (see Amendments). Nobody has seen the panel or pressed a key in the real window; the checklist is section 3.2.
+Status: built, verified and reviewed; window check by a person on 2026-12-15 ("controls work"; the items of the checklist in section 3.2 were not reported individually). Written 2026-12-15 by the architect; amended the same day (see Amendments).
 
 Goal (from `BACKLOG.md` section 6): edit the interaction matrix and parameters live in the app, randomise, switch between library rule sets, and save the current rule set to a file. **Done when** a rule set tuned by hand in the app can be saved and then scored by `gameofme-run`.
 

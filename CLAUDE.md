@@ -21,16 +21,17 @@ uses a spatial grid, and rule files load in the app and in a headless runner tha
 metrics. Milestone 5 (the rule library) is built, verified and reviewed, with the window check
 pending: nine entries in `rules/`, indexed with their figures in `rules/LIBRARY.md`, each with
 a box of metric ranges in `crates/runner/tests/rule_library.rs`. A person has not yet looked
-at any of the nine entries. Milestone 6 (interactive controls) is built, verified and reviewed
-as of 2026-12-15, with its window check pending too: the app has a text panel showing the
-matrix and parameters, keys to edit them live, randomise, switch library entries, save, pause
-and single-step. Nobody has seen the panel or pressed a key in the real window; everything
-known about it comes from headless tests. The 16-item checklist for a person is section 3.2 of
-`docs/design/06-interactive-controls.md`. A person last looked at the window on
-2026-12-12 and confirmed that the app draws a rule file (three colours for `rules/sample.toml`,
-kept across `R`, and `still.toml` coming to rest); the full controls checklist of milestone 2
-was last run on 2026-12-10. Agents cannot see the window, so any change to what is drawn needs
-a person to look again. Update this section as milestones land.
+at any of the nine entries. Milestone 6 (interactive controls) is done, built, verified and
+reviewed on 2026-12-15: the app has a text panel showing the matrix and parameters, keys to
+edit them live, randomise, switch library entries, save, pause and single-step. A person
+looked at the window on 2026-12-15 and confirmed that the controls work; the 16 items of the
+checklist (section 3.2 of `docs/design/06-interactive-controls.md`) were not reported one by
+one. That is the latest look at the window, and it does not cover the nine library entries of
+milestone 5. Before it, a person looked on 2026-12-12 and confirmed that the app draws a rule
+file (three colours for `rules/sample.toml`, kept across `R`, and `still.toml` coming to
+rest); the full controls checklist of milestone 2 was last run on 2026-12-10. Agents cannot
+see the window, so any change to what is drawn needs a person to look again. Update this
+section as milestones land.
 
 - `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
   `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour
