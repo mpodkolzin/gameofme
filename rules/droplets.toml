@@ -3,10 +3,9 @@ format = 1
 name = "droplets"
 description = """
 Many small round clumps, each a mixture of all six colours, condense out of the scatter in the
-first moments and then sit still, evenly spaced, with empty gaps between them.
-Every colour attracts every other, so nothing is pushed apart, and the matrix is symmetric, so
-no colour chases another: motion only runs down until friction stops it. Unlike colours pull
-harder than like ones, which keeps each clump mixed. The short reach decides how many there are.
+first moments and then sit still, with empty gaps between them. Every colour attracts every
+other and the matrix is symmetric, so nothing chases and motion only runs down. Unlike colours
+pull harder than like ones, which keeps each clump mixed. The short reach sets how many there are.
 """
 
 # matrix[subject][other]: the force on a particle of colour `subject` (the row)

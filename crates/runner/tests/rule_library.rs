@@ -19,7 +19,7 @@
 //!   standard and late runs.
 //!
 //! The fast tests run in every `cargo test`. The full-size tests step every entry at the
-//! runner's defaults and take minutes of all cores, so they are ignored by default. Every
+//! runner's defaults and take minutes on one core per seed, so they are ignored by default. Every
 //! stability check is a function of figures ([`Figures`]) and not of a run, and [`check_run`]
 //! is the one place that applies rules 1 to 4 to a run, so the fast tests feed the checks
 //! made-up figures on each side of every limit. The full-size tests add only the running:
@@ -32,6 +32,9 @@
 //! of the rule 5 ratios, which is where the figures in the library index (`rules/LIBRARY.md`)
 //! come from.
 //!
+//! A third ignored test, `herds_stays_in_its_box_in_the_late_run_on_unseen_seeds`, is a
+//! regression test for one entry on seeds 401-408; see [`HERDS_UNSEEN_LATE`].
+//!
 //! Adding an entry is one new row in [`TARGETS`] next to its file in `rules/`, and one
 //! `## <slug>` section in `rules/LIBRARY.md`.
 
@@ -42,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use gameofme_rules::{RuleFile, load, parse, to_toml};
-use gameofme_runner::{Report, RunSettings, Spread, run};
+use gameofme_runner::{Report, RunSettings, Spread, default_jobs, run};
 
 /// The box of one library entry: an inclusive `(low, high)` range per metric.
 ///
@@ -733,12 +736,36 @@ const HELD_OUT: RunSpec = RunSpec {
     burn_in: 1000,
 };
 
-/// The two full-size tests each use every core per run, so they take turns.
+/// The slug of the entry [`HERDS_UNSEEN_LATE`] is run for.
+const HERDS: &str = "herds";
+
+/// `--seeds 401-408 --steps 8000 --burn-in 7000`: the late run on seeds nobody tuned on, for
+/// `herds` alone.
+///
+/// Why these seeds: they are where the first `herds` file was caught. It passed the standard,
+/// late and held-out runs, and on these eight seeds a fast train formed late in the run and
+/// took the mean speed to 85.8 against the box's ceiling of 65 (and the spread across seeds to
+/// 0.298 of the mean against rule 2's 0.2). About 1 unseen seed in 25 did the same. The file
+/// was retuned in commit `f528929` and has passed here since. The run is kept as a regression
+/// test because eight tuning seeds and eight held-out seeds did not show the fault.
+const HERDS_UNSEEN_LATE: RunSpec = RunSpec {
+    name: "late, seeds 401-408",
+    seeds: 401..=408,
+    ..LATE
+};
+
+/// Every full-size run uses one worker per seed, up to the available cores (see
+/// [`run_spec`]), so the full-size tests take turns.
 static FULL_SIZE: Mutex<()> = Mutex::new(());
 
+/// Runs `file` as `spec` says, on one worker per seed up to the available cores. The report
+/// does not depend on the number of workers.
 fn run_spec(file: &RuleFile, spec: &RunSpec) -> Result<Report, String> {
+    let seeds: Vec<u64> = spec.seeds.clone().collect();
     let settings = RunSettings {
-        seeds: spec.seeds.clone().collect(),
+        // `defaults_for` sizes `jobs` for its own five default seeds, not for these.
+        jobs: default_jobs(seeds.len()),
+        seeds,
         steps: spec.steps,
         burn_in: spec.burn_in,
         ..RunSettings::defaults_for(&file.rules)
@@ -1007,7 +1034,7 @@ fn run_library(title: &str, specs: &[&RunSpec]) {
 }
 
 #[test]
-#[ignore = "full size: steps every entry for 8 seeds, spawn, standard and late; minutes of all cores"]
+#[ignore = "full size: steps every entry for 8 seeds, spawn, standard and late; minutes on one core per seed"]
 fn entries_stay_in_their_boxes() {
     run_library(
         "Spawn, standard and late runs (seeds 1-8)",
@@ -1016,9 +1043,47 @@ fn entries_stay_in_their_boxes() {
 }
 
 #[test]
-#[ignore = "full size: steps every entry for 8 held-out seeds; a minute or more of all cores"]
+#[ignore = "full size: steps every entry for 8 held-out seeds; a minute or more on one core per seed"]
 fn entries_stay_in_their_boxes_on_held_out_seeds() {
     run_library("Held-out run (seeds 101-108)", &[&HELD_OUT]);
+}
+
+/// The regression test of [`HERDS_UNSEEN_LATE`]: `herds` against its own row of [`TARGETS`],
+/// through [`check_run`], so rules 1 to 3 apply as they do to the late run, a NaN fails, and
+/// a change to the box reaches this test.
+#[test]
+#[ignore = "full size: steps herds for 8,000 steps on seeds 401-408; about a minute of 8 cores"]
+fn herds_stays_in_its_box_in_the_late_run_on_unseen_seeds() {
+    let _turn = FULL_SIZE.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let spec = &HERDS_UNSEEN_LATE;
+    let target = TARGETS
+        .iter()
+        .find(|target| target.slug == HERDS)
+        .unwrap_or_else(|| panic!("no {HERDS:?} row in TARGETS"));
+    let path = rule_path(target.slug);
+    let file = load(&path).unwrap_or_else(|error| panic!("{}", error.one_line(&path)));
+    let max_speed = f64::from(file.rules.params().max_speed);
+
+    eprintln!("rule_library: running {} {}", target.slug, spec.name);
+    let report = run_spec(&file, spec).unwrap_or_else(|error| {
+        panic!("{} | {} | the run failed | {error}", target.slug, spec.name)
+    });
+    let title = format!("{} on unseen seeds ({})", target.slug, spec.name);
+    println!(
+        "\n{title}\n\n{TABLE_HEADER}\n{}\n",
+        table_row(target.slug, spec.name, &report)
+    );
+
+    let mut failures = Vec::new();
+    check_run(
+        &mut failures,
+        target,
+        max_speed,
+        spec,
+        &Figures::of(&report),
+    );
+    fail_if_any(&format!("{title} (entry | run | value | bound)"), &failures);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1109,6 +1174,35 @@ fn the_runs_are_those_of_the_design() {
     assert_eq!(
         settings(&HELD_OUT),
         ("held-out", (101..=108).collect(), 2000, 1000)
+    );
+}
+
+#[test]
+fn the_unseen_late_run_is_the_late_run_on_other_seeds() {
+    // The same steps and burn-in as the late run, so `check_run` applies rules 1 to 3 to it.
+    assert_eq!(
+        (HERDS_UNSEEN_LATE.steps, HERDS_UNSEEN_LATE.burn_in),
+        (LATE.steps, LATE.burn_in)
+    );
+    assert_eq!(
+        HERDS_UNSEEN_LATE.seeds.clone().collect::<Vec<u64>>(),
+        (401..=408).collect::<Vec<u64>>()
+    );
+    // Seeds no named run uses.
+    for other in [&SPAWN, &STANDARD, &LATE, &HELD_OUT] {
+        assert!(
+            HERDS_UNSEEN_LATE
+                .seeds
+                .clone()
+                .all(|seed| !other.seeds.contains(&seed)),
+            "the unseen late run shares a seed with the {} run",
+            other.name
+        );
+    }
+    // The entry it is run for has a box.
+    assert!(
+        TARGETS.iter().any(|target| target.slug == HERDS),
+        "no {HERDS:?} row in TARGETS"
     );
 }
 

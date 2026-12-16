@@ -48,6 +48,45 @@ How to work:
   need, such as a metric, report the gap.
 - Write your own rule sets. Do not copy presets from the reference project.
 
+What a library entry is tested on (`rules/LIBRARY.md` is the index, and
+`crates/runner/tests/rule_library.rs` holds each entry's box and the rules; you do not edit
+the test file):
+
+- An entry owns a box: a range on `mean_speed`, `clustered_fraction` and `cluster_count`.
+  Every seed's run mean must be inside it in three named runs, all at the runner's defaults
+  (1,000 particles, a 1600x900 world). Never pass `--link-radius` or `--min-cluster` for a
+  library figure.
+  - standard: `--seeds 1-8`
+  - late: `--seeds 1-8 --steps 8000 --burn-in 7000`
+  - held-out: `--seeds 101-108`
+- Tune on seeds 1 to 8 only. Seeds 101-108 are held out for the test and the verifier: do
+  not run them, since a file tuned on them is no longer checked by them. Seeds 401-408 are
+  used by a regression test of `herds`; leave them alone when tuning that file.
+- Also required in each of those runs: `summary.mean_speed.std` at most 0.2 of
+  `summary.mean_speed.mean` unless every seed is at or below 3; `summary.mean_speed.max` at
+  most 0.9 of the file's `max_speed`. The spawn (`--seeds 1-8 --steps 0`) must have
+  `summary.clustered_fraction.max` at most 0.05.
+- The drift ratio (rule 5): the late run's mean divided by the standard run's mean must be
+  within 0.8 to 1.25, for `mean_speed` when either mean is above 3 and for `cluster_count`
+  when either mean is at least 5. Moving clusters collide and merge, so a rule set that
+  passes the standard run often fails the late one or drifts between them. Check the late
+  run early. `clustered_fraction` has no drift ratio; compare it between the two runs
+  yourself.
+- The 300-particle quick search under-reads clustering. One designer found it read about
+  half the clustered fraction of the full-size run, and a 300-particle late run did not
+  predict the full-size one. Use it to rule candidates out, judge speed and clustered
+  fraction only (the cluster count scales with the particle count), and decide nothing about
+  a box from it.
+- Eight seeds do not show a rare event. The first `herds` passed all three named runs, and
+  about 1 unseen seed in 25 then formed a fast train late in the run. During its retune a
+  check on 16 or 32 seeds missed such a 1-in-20 event twice. Before you call a rule set
+  stable, run the late settings on 64 or more seeds that nobody has used (not 1-8, not
+  101-108), and say which seeds you used so the verifier can pick others. Say the same of a
+  weight nudge: "passes at +0.05" needs that many seeds too.
+- A description is two to four lines: what the eye should see, then the mechanism in the
+  matrix. A claim about colour, direction of motion or how long a group lasts is not
+  measured by anything; mark it as a claim for the eye.
+
 What to return: the rule files you added or changed; for each, the behaviour it is meant to
 produce and the metrics over the seeds you ran; what you tried that did not work; and whether a
 person should look at it in the app, since some qualities are visible to the eye and not yet to

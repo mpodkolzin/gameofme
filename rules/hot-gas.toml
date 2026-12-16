@@ -2,11 +2,10 @@
 format = 1
 name = "hot-gas"
 description = """
-A hot gas: every particle streaks across the world in its own direction, colours stay evenly
-mixed, and nothing gathers for longer than a brief chance encounter.
-Each colour is drawn to the next three colours round the ring and flees the previous two, so
-every pair is a pursuit that never closes; mild self-repulsion stops same-colour knots.
-Very low friction lets the pursuit forces keep pumping speed in instead of settling.
+A hot gas: every particle streaks its own way, colours stay evenly mixed, and nothing gathers
+for more than a moment. Each colour is drawn to the next three round the ring and flees the
+previous two: twelve of the fifteen colour pairs are pursuits and the three opposite pairs
+attract each other. Mild self-repulsion stops same-colour knots; very low friction keeps it fast.
 """
 
 # matrix[subject][other]: the force on a particle of colour `subject` (the row)

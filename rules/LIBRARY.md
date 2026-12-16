@@ -7,7 +7,7 @@ The file format is described in [`README.md`](README.md).
 Each entry owns a **box**: a range on each of three metrics from the headless runner
 (`mean_speed`, `clustered_fraction`, `cluster_count`). The boxes are pairwise separated, so
 an entry that stays in its box is distinct from every other entry. The box is the tested
-claim. The tables of figures below are a dated snapshot of one run of the tests.
+claim. The tables of figures below are dated snapshots of runs of the tests.
 
 The boxes, the stability rules and the tests are in `crates/runner/tests/rule_library.rs`;
 the design is `docs/design/05-rule-library.md`.
@@ -30,9 +30,22 @@ with a burn-in of 1,000, the default cluster definition) in three named runs, pl
 | late | `--seeds 1-8 --steps 8000 --burn-in 7000` | The same seeds 6,000 steps later, to show drift. |
 | held-out | `--seeds 101-108` | Seeds no designer ran. |
 
-- **Commit:** `0258800`, with uncommitted changes in the working tree: the nine entry files,
-  the test file and this index were not yet committed when the figures were taken.
-- **Date:** 2026-12-12.
+The same command also runs `herds` alone on seeds 401-408 with the late settings, a regression
+test for a fault those seeds once showed (see [`herds`](#herds)). Its row is not in any table
+here.
+
+- **Commit and date, every entry but `herds`:** `0258800` on 2026-12-12, with uncommitted
+  changes in the working tree: the nine entry files, the test file and this index were not
+  yet committed when the figures were taken.
+- **Commit and date, `herds`:** the file was retuned on 2026-12-13, so its table and drift
+  line come from a later run of the same command: 2026-12-13, on the working tree that was
+  then committed as `f528929`. In that run the rows and drift ratios of the other eight
+  entries came out character for character as they are printed here. A run on 2026-12-15,
+  after the test was changed to use one worker per seed, printed all 36 rows and 9 drift
+  lines of this index character for character.
+- **Figures that are not from that command** are marked where they appear, with their seeds
+  and date. They are in the `herds` and `boil` sections and under "Targets not in the
+  library", and come from the verifier's and the designers' own runner calls.
 - **Machine:** Apple M1 Pro (10 cores, arm64), macOS 14.2.1, rustc 1.100.0, release build.
 - **The figures reproduce only for the same build on the same machine.** On another machine
   or build a last-bit difference grows until the trajectories differ, and the per-seed figures
@@ -160,7 +173,7 @@ Fast disordered motion with no lasting structure.
 
 - **File:** [`hot-gas.toml`](hot-gas.toml)
 - **Box:** `mean_speed` at least 100, `clustered_fraction` at most 0.10, `cluster_count` unbounded.
-- **Mechanism:** Each colour is drawn to the next three colours round the ring (+1) and flees the previous two (-1), so every pair is a pursuit that never closes; the diagonal of -0.5 stops same-colour knots. Friction is 0.15, far below the default 2.0, so the pursuit forces keep adding speed.
+- **Mechanism:** Each colour is drawn to the next three colours round the ring (+1) and flees the previous two (-1). Twelve of the fifteen colour pairs are therefore pursuits (one colour drawn, the other fleeing); the three opposite pairs, (0,3), (1,4) and (2,5), attract each other (+1 both ways). The diagonal of -0.5 stops same-colour knots. Friction is 0.15, far below the default 2.0, so the pursuit forces keep adding speed.
 
 | Run | mean_speed | clustered_fraction | cluster_count | largest_cluster_fraction (mean) | mean_cluster_size (mean) |
 |---|---|---|---|---|---|
@@ -205,22 +218,38 @@ Cohesive groups that travel together.
 
 - **File:** [`herds.toml`](herds.toml)
 - **Box:** `mean_speed` 25 to 65, `clustered_fraction` at least 0.60, `cluster_count` unbounded.
-- **Mechanism:** Six colours in a one-way chain: each is drawn to the next colour (0.6) and weakly to its own kind (0.15), and ignores the rest. The followed colour does not respond, so every group is pulled forward. `r_attract` is 85.
+- **Mechanism:** Six colours in a one-way chain: each is drawn to the next colour (0.9) and weakly to its own kind (0.15), and ignores the rest. The followed colour does not respond, so every group is pulled forward. The pull peaks just outside the repulsion radius (`r_repel` 25, `r_peak` 30) and reaches to `r_attract` 85; `force_strength` is 66 and friction 1.6, both below the defaults of 100 and 2.0.
 
 | Run | mean_speed | clustered_fraction | cluster_count | largest_cluster_fraction (mean) | mean_cluster_size (mean) |
 |---|---|---|---|---|---|
 | spawn | 0.000 to 0.000 | 0.000 to 0.000 | 0.0 to 0.0 | 0.007 | 0.0 |
-| standard | 37.418 to 47.018 | 0.780 to 0.833 | 19.0 to 24.3 | 0.108 | 39.8 |
-| late | 34.911 to 49.499 | 0.763 to 0.828 | 18.4 to 23.3 | 0.127 | 38.9 |
-| held-out | 39.756 to 47.853 | 0.767 to 0.823 | 18.8 to 22.1 | 0.116 | 39.2 |
+| standard | 38.898 to 43.266 | 0.686 to 0.735 | 22.3 to 27.5 | 0.086 | 29.6 |
+| late | 37.636 to 43.154 | 0.709 to 0.740 | 22.5 to 26.2 | 0.088 | 30.1 |
+| held-out | 38.433 to 43.219 | 0.700 to 0.736 | 23.2 to 26.8 | 0.086 | 29.1 |
 
-- **Drift, late / standard:** mean speed 0.998; cluster count 1.003.
+- **Drift, late / standard:** mean speed 0.995; cluster count 0.998.
+- **Why these parameters.** The first version of this file (next 0.6, `r_peak` 50, `force_strength` 100, friction 2.0) passed the standard, late and held-out runs. On unseen seeds, late in the run, its groups sometimes merged into one fast train: 5 of 128 seeds (301-428) had a mean speed above the ceiling of 65. The file was retuned on 2026-12-13. What the designer's runs support, and no more:
+  - A pull that peaks close to the repulsion radius, with a weaker force scale, suppressed the merging into trains at a given level of clustering.
+  - Higher friction made trains worse, not better.
+  - The previous-colour weight (0 in this file) is the dial the outcome is most sensitive to. Raising the matrix weights against `force_strength` shrinks the effect of a nudge of a given size.
+  - These are findings from runs. Nobody has explained the mechanism, and nothing shows that these parameters rule a train out.
+- **Measured on unseen seeds** (the verifier's runner calls on 2026-12-15, runner defaults; not printed by the test command):
+  - Seeds 501-628, standard and late runs: 0 of 128 seeds outside the box in either run. Over both runs `mean_speed` was 34.04 to 48.24, `clustered_fraction` 0.684 to 0.768 and `cluster_count` 20.3 to 29.3.
+  - What the state is made of, same seeds: about 24 groups with a mean size of about 30. About 28% of the particles are outside the groups: 15% alone, the rest in groups of 2 to 9, below the minimum cluster size.
+  - 200,000 steps on four seeds (581, 568, 501, 502), sampled every 20 steps: no train. After step 1,000 the highest single-sample speed was 66.6 and the largest single-sample cluster 0.303 of the particles. Partial merges happen and break up: the longest stretch with a largest cluster above 0.20 was 140 steps. (The first version reached 81 to 108 and 0.37 to 0.55.)
+- **How close to the edge** (the verifier's runs on 2026-12-15, late settings, seeds from 501; the previous-colour weight changed for all six colours at once):
+  - +0.10: a train comes back on 1 of 32 seeds (seed 513: mean speed 128.9, mean largest cluster 0.60).
+  - -0.10: 31 of 32 seeds fall under the clustered floor; `clustered_fraction` is 0.52 to 0.60 across the 32.
+  - +0.05 and -0.05: inside the box on 64 of 64 seeds each way. The margins are thin: 0.011 on the clustered floor at -0.05 (lowest seed 0.611 against 0.60) and 3.9 on the speed floor at +0.05 (lowest seed 28.90 against 25).
+  - So the file held against a nudge of 0.05 in this weight on 64 seeds and did not hold against 0.10, on either side.
 - **Seen at the window:** not yet.
 - **What a person should look for:**
-  - Mixed-colour groups moving steadily in different directions, with strays between them (the group count and size are the `cluster_count` and `mean_cluster_size` columns above; the strays are one minus `clustered_fraction`).
-  - This entry needs a long watch. The designer found that neighbouring settings (slightly more self weight or reach) merge into one fast train after thousands of steps: the entry is one step in self weight or reach from a late-run runaway. Let one seed run for several minutes and check that no train swallows the rest.
+  - Groups in motion with many loose particles between them (the group count and size are the `cluster_count` and `mean_cluster_size` columns above; the loose particles are one minus `clustered_fraction`, more than a quarter). The first version had larger, tighter groups; whether these still read as herds is a judgement for the eye.
+  - A long watch. Let one seed run for several minutes and check that no train swallows the rest. A place to look: `cargo run -p gameofme -- 581 --rules rules/herds.toml`. In the runner, between steps 6,600 and 7,200 of that seed (110 to 120 s at 60 steps a second), the largest group grows to about 300 particles (0.303) and the mean speed touches 66; by step 7,400 the largest group is back to about 100. In the window that group should form and break up within seconds. If it stays and grows, that is the train.
+  - **Unverified:** That the groups are mixed-colour.
   - **Unverified:** That the groups are trains in chain order.
-  - **Unverified:** That a group keeps its heading.
+  - **Unverified:** That a group travels and keeps its heading. The mean speed says particles move, not that groups do.
+  - **Unverified:** That groups shed and pick up members when they meet, or how long a group lasts.
 
 ## drifters
 
@@ -251,7 +280,7 @@ About half the particles are in groups that keep forming and breaking up, in liv
 
 - **File:** [`boil.toml`](boil.toml)
 - **Box:** `mean_speed` at least 25, `clustered_fraction` 0.35 to 0.50, `cluster_count` unbounded.
-- **Mechanism:** The `herds` chain (self 0.15, next 0.6, `r_attract` 85) plus one more weight: each colour backs away a little (-0.18) from the colour that follows it. The chain builds trains and the flee weight keeps pulling them apart.
+- **Mechanism:** A one-way chain: each colour is drawn to the next (0.6) and weakly to its own kind (0.15), and backs away a little (-0.18) from the colour that follows it; `r_attract` is 85. The chain builds trains and the flee weight keeps pulling them apart. It has the chain shape, self weight and `r_attract` of `herds`, and the two files differ in five values: next 0.6 here against 0.9 there, previous -0.18 against 0, `r_peak` 50 against 30, `force_strength` 100 against 66, friction 2.0 against 1.6.
 
 | Run | mean_speed | clustered_fraction | cluster_count | largest_cluster_fraction (mean) | mean_cluster_size (mean) |
 |---|---|---|---|---|---|
@@ -264,8 +293,8 @@ About half the particles are in groups that keep forming and breaking up, in liv
 - **Seen at the window:** not yet.
 - **What a person should look for:**
   - Short mixed-colour trains that gather, run and shed members, with about as many loose particles streaming between them.
-  - It is the `herds` matrix plus one flee weight of -0.18, so judge whether it looks like a different behaviour from `herds` or just like smaller herds.
-  - Margin: the clustered box is 0.15 wide, and the designer reported the tuning seeds about 0.03 from each edge. Compare the `clustered_fraction` column above with the box.
+  - Judge whether it looks like a different behaviour from `herds` or just like smaller, looser herds. Only one metric tells them apart. On seeds 501-628, standard and late runs (the verifier's runner calls on 2026-12-15; not printed by the test command), `clustered_fraction` was 0.375 to 0.476 for `boil` and 0.684 to 0.768 for `herds`, with no seed of either outside its box. Speed and cluster count overlap completely: 36.7 to 43.7 and 16.5 to 23.1 for `boil`, 34.0 to 48.2 and 20.3 to 29.3 for `herds`.
+  - Margin: the clustered box is 0.15 wide, and the designer reported the tuning seeds about 0.03 from each edge. Compare the `clustered_fraction` column above with the box. On the 128 seeds above the nearest seed was 0.025 from the floor and 0.024 from the ceiling.
   - **Unverified:** Turnover. The same set of trains with fraying edges would give the same figures; no metric measures cluster lifetime or membership.
 
 ## Window checklist
@@ -283,15 +312,18 @@ the window shows the state the figures describe.
 - [ ] `cargo run -p gameofme -- 1 --rules rules/archipelago.toml`: islands of colours 0 to 2 in a sea of colours 3 to 5; does the sea stay out of the islands?
 - [ ] `cargo run -p gameofme -- 1 --rules rules/hot-gas.toml`: fast, mixed, structureless; any net flow, lanes or flicker?
 - [ ] `cargo run -p gameofme -- 1 --rules rules/chasers.toml`: bands trailing the next colour; is it pursuit or jitter, and do groups break up?
-- [ ] `cargo run -p gameofme -- 1 --rules rules/herds.toml`: groups travelling together; chain or blob shapes, and after several minutes has one train swallowed the rest?
+- [ ] `cargo run -p gameofme -- 1 --rules rules/herds.toml`: groups travelling together, with more than a quarter of the particles loose between them; chain or blob shapes, do the groups travel, and after several minutes has one train swallowed the rest?
+- [ ] `cargo run -p gameofme -- 581 --rules rules/herds.toml`: the long watch. Around 110 to 120 s in, a group of about 300 forms briefly; it should break up within seconds and not swallow the rest. (The time assumes the title bar shows 60 steps a second.)
 - [ ] `cargo run -p gameofme -- 1 --rules rules/drifters.toml`: `chasers` in slow motion; do groups dissolve, or does it look like a static lattice?
-- [ ] `cargo run -p gameofme -- 1 --rules rules/boil.toml`: trains forming and breaking; is there turnover, and is it a different behaviour from `herds`?
+- [ ] `cargo run -p gameofme -- 1 --rules rules/boil.toml`: trains forming and breaking; is there turnover, and is it a different behaviour from `herds` (the files differ in five values, the metrics in clustered fraction only)?
 
 ## Targets not in the library
 
-The design named twelve targets. Nine became entries. The figures in this section come from
-the designers' and the orchestrator's reports; they were not measured again for this index
-and are not in the test's output.
+The design named twelve targets. Nine became entries and three were rejected. Their files and
+the designers' notes are in `docs/design/05-rejected/`. The figures in this section come from
+the designers' and the orchestrator's reports and are not in the test's output. The first
+verifier pass (2026-12-13) measured the `crawlers` and `comets` figures again and they
+reproduce.
 
 - **crawlers** (nearly everything in clumps that creep; `mean_speed` 5 to 16,
   `clustered_fraction` at least 0.85). Rejected as not stable. It met its box at steps 2,000
@@ -303,8 +335,14 @@ and are not in the test's output.
   the late run (speed 94 to 226, a spread across seeds of 35% of the mean). The bodies the
   cluster metric counts are collapsed blobs whose drive grows with their size, so as bodies
   merge the speed comes to depend on body size.
-- **pulse** (a rule set whose speed or clustering swings in time). A probe with no box; the
-  present output cannot certify oscillation. Result pending.
+- **pulse** (a rule set whose speed or clustering swings in time). A probe with no box.
+  Rejected. The bar was a spread of speed over a run's samples of at least 0.4 of its mean on
+  every one of seeds 1-8. Of 29 candidates the best reached it on 4 of 8 seeds, and its mean
+  speed was still rising between windows (by up to 2.3 times) as its bodies merged. Every
+  other family that cleared the bar in one window was frozen, a steady train or at rest in a
+  later one, and a dying run keeps a high ratio because its mean shrinks with its spread. So
+  oscillation cannot be certified without a metric computed from the time series, which the
+  runner's report does not keep.
 
 ## What the metrics cannot see
 

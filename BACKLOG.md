@@ -174,85 +174,98 @@ energy, cluster count, cluster size distribution.
 - **Harness feature:** permissions. Allow-list the runner and the cargo commands so agents
   work without prompts.
 
-## 5. Rule library (built; second verification, review and window check pending)
+## 5. Rule library (built, verified and reviewed; window check pending)
 
-Design: `docs/design/05-rule-library.md`. Index of entries and figures: `rules/LIBRARY.md`.
+Design and results: `docs/design/05-rule-library.md` (results in its section 8). Index of
+entries and figures: `rules/LIBRARY.md`.
 Built on 2026-12-12: nine entries in `rules/` (`frost`, `droplets`, `continents`,
 `archipelago`, `hot-gas`, `chasers`, `herds`, `drifters`, `boil`), each with a box of metric
-ranges in `crates/runner/tests/rule_library.rs`. The implementer's full-size run passed for all
-nine on seeds 1-8 (steps 2,000 and 8,000) and on held-out seeds 101-108. Three targets did not
-make it (`crawlers`, `comets`, and the `pulse` oscillation probe); their files and the
-designers' notes are in `docs/design/05-rejected/`.
+ranges in `crates/runner/tests/rule_library.rs`. Three targets did not make it (`crawlers`,
+`comets`, and the `pulse` oscillation probe); their files and the designers' notes are in
+`docs/design/05-rejected/`.
 
-### Where this stands (2026-12-13, work paused overnight)
+### Where this stands (2026-12-15)
 
-Uncommitted in the working tree: `rules/herds.toml` (retuned), `crates/runner/tests/rule_library.rs`
-(test gaps closed), `crates/runner/tests/verifier_rule_library.rs` (new), `CLAUDE.md` and
-`.claude/settings.json`. The harness log under task `rule-library` has the detail (#1337 first
-verifier pass, #1352 implementer, #1397 rule-designer, #1417 and #1428 second verifier pass).
+Everything through `f528929` is committed and pushed. The closing documents pass (2026-12-15)
+is in the working tree, uncommitted: the texts below were brought into line with the files and
+the measurements, the full-size tests now use one worker per seed, and the verifier's one-off
+test file became a regression test inside `rule_library.rs`. The harness log under task
+`rule-library` has the detail (#1337 first verifier pass, #1352 implementer, #1397
+rule-designer, #1417 to #1470 second verifier pass, #1478 reviewer).
 
-Done today:
+Done:
 
-- **First verifier pass.** Eight entries hold on a third seed set, at 20,000 steps and on wide
-  seed surveys; the figures matched `rules/LIBRARY.md` 45 of 45. `herds` failed: on the late
-  run about 1 unseen seed in 25 exceeded the speed ceiling when a fast train formed.
-  `boil` is not fragile on seeds (0 of 256 under its floor). Knife edges under 0.05 weight
-  nudges: `continents` depends on exact symmetry of its weights, `boil` is narrow in its
-  previous-colour weight.
-- **`herds` retuned** by a rule-designer: next 0.6 to 0.9, `r_peak` 50 to 30, `force_strength`
-  100 to 66, friction 2.0 to 1.6. By the designer's runs: 0 of 128 unseen seeds out of the box
-  on the late run, no train in 200,000 steps, and all six class-wide 0.05 nudges pass. Its
-  thin margins are on the previous-colour weight: clustered fraction 0.606 against the floor
-  of 0.60 at -0.05, speed 27.4 against the floor of 25 at +0.05.
+- **First verifier pass (2026-12-13).** Eight entries hold on a third seed set, at 20,000
+  steps and on wide seed surveys; the figures matched `rules/LIBRARY.md` 45 of 45. `herds`
+  failed: on the late run about 1 unseen seed in 25 exceeded the speed ceiling when a fast
+  train formed. `boil` is not fragile on seeds (0 of 256 under its floor). Knife edges under
+  0.05 weight nudges: `continents` depends on exact symmetry of its weights, `boil` is narrow
+  in its previous-colour weight.
+- **`herds` retuned** by a rule-designer (2026-12-13): next 0.6 to 0.9, `r_peak` 50 to 30,
+  `force_strength` 100 to 66, friction 2.0 to 1.6.
 - **Test gaps closed** by an implementer: rules 1 to 4 are pure functions applied through
-  `check_run`, with 11 new fast tests; the directory test rejects stray files, wrong-case
-  extensions and subdirectories.
-- **Second verifier pass, checks 1 to 3 of 7, then stopped for the night.** Workspace tests,
-  clippy and fmt clean. Full-size suite passes (504.7 s) with the new `herds`; the other eight
-  entries' rows are character-identical to `rules/LIBRARY.md`, so the refactor measures what
-  the old code measured. Each of rules 1 to 5 can still fail the full-size tests.
+  `check_run`, with fast tests on each side of every limit; the directory test rejects stray
+  files, wrong-case extensions and subdirectories.
+- **Second verifier pass, finished 2026-12-15.** The retuned `herds` is stable in its box,
+  and no box needed changing.
+  - Workspace tests, clippy and fmt clean. The full-size suite passes with the new `herds`;
+    the other eight entries' rows are character-identical to `rules/LIBRARY.md`. Each of
+    rules 1 to 5 can still fail the full-size tests.
+  - `herds` on unused seeds 501-628: 0 of 128 outside the box on the standard run and on the
+    late run.
+  - `herds` for 200,000 steps on four seeds: no train. Highest sample speed 66.6, largest
+    sample cluster 0.303; partial merges break up within 140 steps. (The old file reached
+    81 to 108 and 0.37 to 0.55.)
+  - `herds` under class-wide nudges of its previous-colour weight: 0.05 either way passes on
+    64 seeds, with margins of 0.011 on the clustered floor (at -0.05) and 3.9 on the speed
+    floor (at +0.05). At -0.10, 31 of 32 seeds fall under the clustered floor (0.52 to
+    0.60); at +0.10 a train comes back on 1 of 32 (speed 128.9, largest cluster 0.60).
+  - `herds` against `boil` on the same 128 seeds: clustered fraction 0.684 to 0.768 against
+    0.375 to 0.476, so the boxes hold them apart; speed and cluster count overlap completely.
+    About 28% of `herds` particles are outside groups, 15% alone.
+- **Review (2026-12-15)** of the whole diff, cold: nothing blocking. Its notes for later are
+  under "Left open" below.
+- **Documents.** `rules/LIBRARY.md` (the `herds` and `boil` sections, the header, the `pulse`
+  line, the checklist), the descriptions of `herds`, `hot-gas`, `droplets` and `boil`, the
+  design (status, sections 2.2, 2.7 and 8), `CLAUDE.md` and `.claude/agents/rule-designer.md`.
 
 To do before this milestone closes, in order:
 
-- **Finish the second verifier pass (verifier agent).** Not yet run by anyone but the
-  rule-designer:
-  - new `herds` on unused seeds 501-628, late and standard: seeds outside the box, and the
-    box, spread rule and clustered-fraction range per block of eight;
-  - one 200,000-step run on four seeds, looking for a transient train (the old file reached
-    instantaneous speed 81 to 108 and largest cluster 0.37 to 0.55);
-  - class-wide previous-colour nudges of 0.05 on 64 seeds each way, and 0.10 on 32, to say
-    how far the cliff is. A 16- or 32-seed check missed a 1-in-20 event twice during the
-    retune, so use many seeds;
-  - `herds` against `boil`: does the clustered-fraction range still clear `boil`'s box, and
-    does the description still fit (about 27% of particles are now unclustered).
-  - Give every command a timeout. The machine suspends background jobs between an agent's
-    tool calls; wrap long runs in `caffeinate -i`.
-- **Left open by the first pass, to record or fix:**
-  - `continents`: rule 5 computes no ratio below 5 clusters, so a variant that coarsens from
-    4 bodies to 2 passes every rule. The present file shows no drift.
-  - Swapping two entries' boxes is invisible to the fast tests; only the full-size held-out
-    run catches it. The glue in `run_library` (`Figures::of`, the `max_speed` passed, the
-    `check_drift` call) is likewise covered at full size only.
-  - Path claims in the harness: `harness_claim` reports a claim and `harness_release` then
-    reports zero released, seen by three agents. Treat claims as unreliable until checked.
-- **Review (reviewer agent)** the whole diff cold.
-- **Window (a person).** `herds` was retuned on 2026-12-13: its groups are smaller and looser
-  than before, and whether they still read as herds that travel is not measured. Open each of
-  the nine entries; the checklist and commands are in
-  `rules/LIBRARY.md`. In particular: do `herds` and `boil` look like different behaviours
-  (they differ by one weight); is a `continents` body a landmass or a dot, and does the app
-  hold 60 steps a second with it; are `droplets` clumps colour-mixed; does `archipelago` keep
-  sea out of its islands. No description claim about colour, direction or group lifetime is
-  measured.
-- **Documents.** The `herds` section of `rules/LIBRARY.md` is stale (old weights, old figure
-  table, the "one step from a late runaway" note), and so is the `boil` section's line calling
-  `boil` "the herds chain (self 0.15, next 0.6, r_attract 85) plus one flee weight". New `herds`
-  rows from the full-size run are in harness entry #1417. Design section 8 (results), an
-  amendment to section 2.2 for rule 5 and the held-out speed cap, and section 2.7 (it says
-  the held-out test checks rules 1 and 2; it checks 3 as well); the `pulse` line in
-  `rules/LIBRARY.md` (still "result pending");
-  `CLAUDE.md`; `.claude/agents/rule-designer.md` (the three named runs, the held-out seeds,
-  the drift ratio, and that the 300-particle search under-reads clustering).
+- **Window (a person).** Nobody has looked at any of the nine entries. Open each one; the
+  checklist and commands are in `rules/LIBRARY.md`. In particular:
+  - `herds` was retuned on 2026-12-13: its groups are smaller and looser than before, and
+    whether they still read as herds that travel is not measured. The checklist has a seed
+    and a time at which a large group forms briefly and should break up.
+  - Do `herds` and `boil` look like different behaviours? The files differ in five values
+    (next, previous, `r_peak`, `force_strength`, friction) and the metrics in clustered
+    fraction only.
+  - Is a `continents` body a landmass or a dot, and does the app hold 60 steps a second with
+    it; are `droplets` clumps colour-mixed; does `archipelago` keep sea out of its islands.
+  - No description claim about colour, direction or group lifetime is measured.
+- **The closing commit,** when the user asks: the documents pass, then the milestone's status
+  here and in `CLAUDE.md`.
+
+Left open, to record or fix in a later milestone:
+
+- `continents`: rule 5 computes no ratio below 5 clusters, so a variant that coarsens from
+  4 bodies to 2 passes every rule. The present file shows no drift.
+- Swapping two entries' boxes is invisible to the fast tests; only the full-size held-out
+  run catches it. The glue in `run_library` (`Figures::of`, the `max_speed` passed, the
+  `check_drift` call) is likewise covered at full size only.
+- Path claims in the harness: `harness_claim` reports a claim and `harness_release` then
+  reports zero released, seen by three agents. Treat claims as unreliable until checked.
+- From the review:
+  - No fast test steps any library entry. `cargo test` stays green if a change in
+    `crates/sim` moves every entry out of its box; only the ignored full-size suite sees it.
+    Run that suite when `crates/sim` or `rules/` changes.
+  - Rule 3 (not the speed cap) can be satisfied by raising `max_speed`; nothing bounds it
+    for an entry. All nine use 200.
+  - `frost`'s box accepts any rule set that ends at rest with nothing clustered.
+  - Rule 5 does not cover clustered fraction.
+  - The index text (the "Box" lines of `rules/LIBRARY.md`) is copied by hand from `TARGETS`
+    and untested; it agrees today, 9 of 9.
+  - The boxes live in test code and must become data before milestone 9 scores against them.
+  - `archipelago`: held-out speed maximum 1.781 against the at-rest limit of 3.
 - **Metric gaps to record for later milestones:** colour segregation, direction of motion,
   cluster lifetime, cluster extent, fraction of particles at the speed cap, and any figure
   from the time series (the `pulse` probe could not certify oscillation without one).

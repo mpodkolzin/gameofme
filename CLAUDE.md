@@ -18,7 +18,10 @@ why it fits, so the session doubles as a lesson.
 
 Milestones 1 to 4 are done: the simulation core is tested, the app draws it, neighbour search
 uses a spatial grid, and rule files load in the app and in a headless runner that reports
-metrics. Milestone 5 (the rule library) is next. A person last looked at the window on
+metrics. Milestone 5 (the rule library) is built, verified and reviewed, with the window check
+pending: nine entries in `rules/`, indexed with their figures in `rules/LIBRARY.md`, each with
+a box of metric ranges in `crates/runner/tests/rule_library.rs`. A person has not yet looked
+at any of the nine entries. A person last looked at the window on
 2026-12-12 and confirmed that the app draws a rule file (three colours for `rules/sample.toml`,
 kept across `R`, and `still.toml` coming to rest); the full controls checklist was last run on
 2026-12-10. Agents cannot see the window, so any change to what is drawn needs a person to look
@@ -112,6 +115,7 @@ cargo run -q --release -p gameofme-runner -- rules/sample.toml --seeds 1-3 --ste
 cargo run -q --release -p gameofme-runner -- rules/sample.toml --steps 0   # the spawn alone: the no-structure baseline
 cargo test                                  # whole workspace
 cargo test -p gameofme-sim                  # core only; fast, does not build Bevy
+cargo test --release -p gameofme-runner --test rule_library -- --ignored --nocapture   # the full-size library suite, ignored by default; about 5 minutes on 8 cores; run it when crates/sim or rules/ changes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo bench -p gameofme-sim --bench step    # step time, grid against all-pairs; about 35 s
@@ -161,5 +165,6 @@ When a new agent, hook, skill or workflow is added to the project, record it her
   uncommitted changes, runs clippy with `-D warnings` and sends failures back to the agent
   once. It also fires for read-only agents, which can only report what it says.
 - Permissions in `.claude/settings.json`: an allow-list for `cargo test`, `clippy`, `fmt`,
-  `check`, `build` and the core benchmark, so agents run them without a prompt.
+  `check`, `build`, the core benchmark and the headless runner
+  (`cargo run -q --release -p gameofme-runner`), so agents run them without a prompt.
   Only the user changes this list; an agent that wants an entry asks.

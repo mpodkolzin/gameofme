@@ -2,10 +2,10 @@
 format = 1
 name = "herds"
 description = """
-Mixed-colour groups that hold together and travel across the world, shedding and picking up
-members when they meet, with a thin scatter of strays between them.
-Six colours in a one-way chain: each is drawn to the next colour and weakly to its own kind,
-and ignores the rest. The followed colour does not respond, so every group is pulled forward.
+About two dozen groups of some thirty particles each, in motion, with over a quarter of the
+particles loose between them, about half of those alone. To the eye only (no metric covers
+it): the groups are mixed-colour, travel, and trade members. Six colours in a one-way chain:
+each is drawn to the next and weakly to its own kind; the followed colour does not respond.
 """
 
 # matrix[subject][other]: the force on a particle of colour `subject` (the row)
@@ -22,8 +22,10 @@ matrix = [
 ]
 
 # The pull peaks just outside the repulsion radius (r_peak 30) and the force scale is low
-# (66), with friction below the default (1.6). Together these stop groups from merging into
-# one fast train late in a run; see the `herds` section of rules/LIBRARY.md.
+# (66), with friction below the default (1.6). With these values no run measured so far has
+# merged its groups into one fast train late in a run, which the first version of this file
+# did. That is a finding from runs, not an explained mechanism; the measurements and how
+# close the file sits to the edge are in the `herds` section of rules/LIBRARY.md.
 [params]
 r_repel = 25.0
 r_peak = 30.0

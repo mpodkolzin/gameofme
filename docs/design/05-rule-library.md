@@ -1,6 +1,6 @@
 # Milestone 5 design: the rule library
 
-Status: design, not yet built. Architect, 2026-12-12, against commit `0258800`. Saved by the orchestrator from the architect's report.
+Status: built, verified and reviewed as of 2026-12-15; a person has not yet looked at the nine entries in the window, and the milestone stays open until one has. Results and the amendments made while building are in section 8, and sections 2.2 and 2.7 carry amendment notes. Designed by the architect on 2026-12-12 against commit `0258800`; saved by the orchestrator from the architect's report.
 
 Every number below is marked **measured** (with its command) or **assumed**. Measurements were taken on this machine with the release runner, on hand-made rule sets kept in the session scratchpad, not in the repository.
 
@@ -63,6 +63,14 @@ An entry is stable when all of these hold. Each is read straight from the JSON.
 2. **Speed spread.** In each of the three runs: `summary.mean_speed.std <= 0.2 * summary.mean_speed.mean`, or `summary.mean_speed.max <= 3` (at rest, where the ratio is meaningless).
 3. **Not the speed cap.** `summary.mean_speed.max <= 0.9 * max_speed` of the file, so the figure measures the rules and not the clamp. The fast 3-colour cycle ran at up to 182 against a cap of 200 (measured), so this is a live risk for the fast targets.
 4. **Structure is made by the rules.** The spawn run (`--seeds 1-8 --steps 0`) has `summary.clustered_fraction.max <= 0.05`. This stops a large `r_repel` from inflating the default link radius until the spawn itself reads as clustered. Measured spawn value at default radii: 0.
+
+**Amendment (implementation, 2026-12-12).** Two changes, both in `crates/runner/tests/rule_library.rs`, whose header states them:
+
+5. **No drift between the standard and the late run.** Using `summary.<metric>.mean` of the two runs: when either run's `mean_speed.mean` is above 3 (the at-rest speed of rule 2), the late value divided by the standard value is within 1/1.25 to 1.25 inclusive; when either run's `cluster_count.mean` is at least 5, the same holds for the cluster count. Below those floors the ratio is not taken. The reason: rule 1 looks at two windows, and a wide box hides steady drift between them. `crawlers` met its box in both runs while its mean speed rose 1.65 times and its cluster count fell to 0.72 of its value; it had left the box by step 20,000 (section 8.1).
+
+- **Rule 3 is checked on the held-out run as well** as on the standard and late runs, so every stepped run answers to rules 1, 2 and 3 and the spawn run to rule 4 alone.
+
+What rule 5 does not cover: `clustered_fraction` has no ratio, and no count ratio is taken below 5 clusters, so a `continents` variant that coarsened from 4 bodies to 2 would pass every rule (section 8.4).
 
 ### 2.3 "Distinct"
 
@@ -143,6 +151,15 @@ Ignored by default (1 to 5 minutes; measured cost in section 1):
 - `entries_stay_in_their_boxes_on_held_out_seeds`: the held-out run, rules 1 and 2.
 
 Command: `cargo test --release -p gameofme-runner --test rule_library -- --ignored --nocapture`. It is already covered by the `cargo test *` permission.
+
+**Amendment (implementation and verification, 2026-12-12 to 2026-12-15).** The file as built differs from the list above:
+
+- `entries_stay_in_their_boxes` also checks rule 5 between its standard and late runs and prints a second table of the two ratios.
+- `entries_stay_in_their_boxes_on_held_out_seeds` checks rules 1, 2 and 3, not 1 and 2.
+- A third ignored test, `herds_stays_in_its_box_in_the_late_run_on_unseen_seeds`, runs `herds` on seeds 401-408 with the late settings against its row of `TARGETS`. Those seeds are where the first `herds` file broke its speed ceiling (section 8.2).
+- Rules 1 to 4 are functions of figures, applied in one place (`check_run`), and rule 5 is a pure function of four means. Fast tests feed each of them made-up figures on both sides of every limit and pin the limits and the run settings to this design.
+- `the_directory_and_the_table_agree` also fails on anything else in `rules/`: a subdirectory, a file of another kind, an extension in another case.
+- The ignored tests take about 5 minutes with one worker per seed (8.5 minutes before that), not 1 to 5 minutes (section 8.2).
 
 ## 3. Decisions and rejected alternatives
 
@@ -226,3 +243,58 @@ Before these: the orchestrator merges each passing designer branch (one new file
 4. **Project documents.** Files: `CLAUDE.md` (current state, the new test command, `rules/` description), `BACKLOG.md` (milestone 5 status, leftovers: the three missing metrics, the two metric names, any failed targets), `.claude/agents/rule-designer.md` (the three named runs, the held-out rule, the late-run warning), and section 8 "Results" appended to this design. Done means: each file matches what was built; no number is stated without its command.
 
 Then the verifier (section 4), then the reviewer on the whole diff, then the person at the window.
+
+## 8. Results (2026-12-15)
+
+Figures in this section come from the harness log of task `rule-library`; the entry is given in brackets. The per-entry figure tables are in `rules/LIBRARY.md` and are not repeated here.
+
+### 8.1 Built
+
+- **Nine entries:** `frost`, `droplets`, `continents`, `archipelago`, `hot-gas`, `chasers`, `herds`, `drifters`, `boil`. Each has the box of section 2.5, unchanged, as a row of `TARGETS`.
+- **Three targets rejected.** Their files and the designers' notes are in `docs/design/05-rejected/`.
+  - `crawlers`: met its box at steps 2,000 and 8,000 and kept coarsening: mean speed 6.72, then 11.08, then 13.95 to 17.39 at 20,000 steps on seeds 1-4, against a ceiling of 16 [#1337]. Rule 5 was added because of it.
+  - `comets`: passed the standard run (speed 127.4 to 143.8) and failed the late run (94.1 to 226.0, a spread across seeds of 35.4% of the mean) [#1337].
+  - `pulse`: 29 candidates, none met the bar of a per-run speed `std / mean` of at least 0.4 on every seed. The best reached it on 4 of 8 seeds and its mean speed was still rising between windows, by up to 2.3 times [#1232]. A run that is dying keeps a high ratio because its mean shrinks with its spread [#1200], so the ratio in one window certifies nothing. Oscillation needs a metric computed from the time series.
+- **Open decisions of section 6:** the defaults were taken for 3 to 8 [#918]. The runner entry of decision 1 is in `.claude/settings.json` as `Bash(cargo run -q --release -p gameofme-runner *)`, without the `-- ` this design proposed, so cargo flags are admitted as well [#1478].
+
+### 8.2 Verification
+
+Two verifier passes and one review. The only entry that failed was `herds`, which was retuned and then held.
+
+- **First pass, at `8fe9084`** [#1337]. All 45 figures printed by the full-size tests equalled `rules/LIBRARY.md`. All nine entries stayed in their boxes on a third seed set (201-208, standard and late) and at 20,000 steps on seeds 1-4, with drift inside the limits. `boil`: 0 of 256 seeds under its clustered floor. `herds` failed: no permanent runaway in 200,000 steps, but short-lived fast trains took 5 of 128 unseen seeds (301-428) over the speed ceiling of 65 in the late run, and 4 of the 16 blocks of eight seeds failed rules 1 and 2. On seeds 401-408 the late run gave a mean speed of 40.8 to 85.8.
+- **Knife edges under a 0.05 nudge** [#1337]: `continents` breaks on any change that makes its matrix asymmetric, even in one cell; `boil` breaks on a class-wide change of its previous-colour weight either way.
+- **`herds` retuned** on 2026-12-13 [#1397]: next 0.6 to 0.9, `r_peak` 50 to 30, `force_strength` 100 to 66, friction 2.0 to 1.6. On the way, one candidate passed the previous-colour +0.05 nudge on 32 seeds and failed it on 7 of 128: 16 to 32 seeds under-detect a late event that happens on about 5% of seeds.
+- **Test gaps closed** after the first pass [#1352]: mutations of the rule 1 to 4 checks and stray files in `rules/` had survived the fast tests; they now fail one.
+- **Second pass, at `f528929`.**
+  - The full-size tests pass, and the rows of the eight entries that were not changed are character for character those of `rules/LIBRARY.md` [#1417]. Mutated copies of the test showed each of rules 1 to 5 failing at full size, and that the speed cap is read from the file [#1428].
+  - `herds` on unused seeds 501-628: 0 of 128 outside the box on the standard run and on the late run; 32 of 32 blocks of eight pass the box and rule 2 [#1449].
+  - `herds` for 200,000 steps on four seeds: no train. Highest sample speed 66.6, largest sample cluster 0.303, no stretch above 0.20 longer than 140 steps; 0 of 39,604 sliding 1,000-step windows outside the box [#1464].
+  - `herds` under class-wide nudges of its previous-colour weight, late run [#1462]: at +0.05 and at -0.05, 0 of 64 seeds outside, with margins of 3.9 on the speed floor and 0.011 on the clustered floor; at -0.10, 31 of 32 under the clustered floor; at +0.10 a full train on 1 of 32 (mean speed 128.9).
+  - `herds` against `boil` on the same 128 seeds [#1470]: only `clustered_fraction` separates them (0.684 to 0.768 against 0.375 to 0.476); speed and cluster count overlap completely.
+- **Review** of `0258800..f528929` [#1478]: nothing blocking in the test code or the nine files. Its findings were text that no longer matched the files, fixed in the closing documents pass, and the points of section 8.4.
+- **Cost.** The full-size command took 570.9 s when first run [#1216], 497.6 s in the first pass [#1337] and 504.7 s in the second [#1417], each time with 5 workers for 8 seeds because the test inherited `jobs` from the default of five seeds. With one worker per seed, and with the `herds` regression run added, it took 304.0 s on 2026-12-15 (load average 15 from outside the session when it started), and printed all 36 rows and 9 drift lines of `rules/LIBRARY.md` character for character.
+- **Not verified by anyone:** the window. No claim about colour, direction of motion or the lifetime of a group is measured. Another machine or build has not been tried.
+
+Process notes: the machine suspends background jobs between an agent's tool calls, so long runs need `caffeinate -i` and a timeout [#1428]; and stability claims need 64 or more unseen seeds, for the reason given under the retune above [#1397].
+
+### 8.3 Amendments made while building
+
+- **Rule 5 (drift)** and **rule 3 on the held-out run**: see the amendment in section 2.2.
+- **The test file** grew beyond section 2.7: see the amendment there.
+- **Descriptions carry some proportions in words** ("over a quarter of the particles loose"), where section 2.6 says no metric values. `herds` needed it: its old text called 28% of the particles "a thin scatter of strays".
+- **The index** marks every description claim that no metric covers as unverified, and has a section on what the metrics cannot see. Section 2.6 asked only for "what to look for".
+- **`rules/README.md`** gained one paragraph pointing to the index.
+
+### 8.4 Left open
+
+Listed with their detail in `BACKLOG.md`, section 5:
+
+- No fast test steps a library entry, so only the ignored full-size command sees a change in `crates/sim` move entries out of their boxes.
+- Rule 3 can be met by raising `max_speed`; nothing bounds it. All nine entries use 200.
+- `frost`'s box accepts any rule set that comes to rest with nothing clustered, and the metrics cannot tell it from the spawn.
+- Rule 5 does not cover `clustered_fraction`, and takes no count ratio below 5 clusters.
+- The "Box" lines of the index are copied by hand from `TARGETS`; they agree today, 9 of 9, and nothing tests it.
+- The boxes live in test code and have to become data before milestone 9 can score against them.
+- `archipelago`'s fastest held-out seed has a mean speed of 1.781 against the at-rest limit of 3, the highest in the tables of the four entries at rest.
+- Metric gaps: colour segregation, direction of motion, cluster lifetime, cluster extent, the share of particles at the speed cap, and anything computed from the time series.
+

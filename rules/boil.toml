@@ -3,10 +3,9 @@ format = 1
 name = "boil"
 description = """
 A restless field: small mixed-colour groups gather, run a short way as trains, shed members
-and dissolve, while about as many particles again stream loose between them.
-Each colour is drawn strongly to the next one round a one-way ring and weakly to itself, which
-builds the trains; it also backs away a little from the colour that follows it, which keeps
-pulling them apart.
+and dissolve, while about as many particles again stream loose between them. Each colour is
+drawn strongly to the next round a one-way ring and weakly to itself, which builds the trains,
+and backs away a little from the colour that follows it, which keeps pulling them apart.
 """
 
 # matrix[subject][other]: the force on a particle of colour `subject` (the row)
