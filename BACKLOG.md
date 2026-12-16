@@ -15,7 +15,7 @@ loose and get refined when they come up.
 | 3 | Spatial hash | done |
 | 4 | Rule files, headless runner and metrics | done |
 | 5 | Rule library | in progress |
-| 6 | Interactive controls | planned |
+| 6 | Interactive controls | in progress |
 | 7 | Dynamic rules | planned |
 | 8 | Adaptive rules | planned |
 | 9 | Evolution | planned |
@@ -280,7 +280,13 @@ and the metrics that characterise it.
   different target behaviour at once.
 - **Harness feature:** worktrees, so parallel agents do not edit the same checkout.
 
-## 6. Interactive controls
+## 6. Interactive controls (in progress: design under way)
+
+Started on 2026-12-15 while milestone 5 waits for its window check. The design is
+`docs/design/06-interactive-controls.md` (not built; its five open questions in section 5
+await the user, each with a default). The `orchestrator` agent definition exists
+(`.claude/agents/orchestrator.md`); implementation is meant to be run from a session started
+with `claude --agent orchestrator`.
 
 Edit the matrix and parameters live in the app, randomise, switch between library rule sets,
 and save the current rule set to a file.

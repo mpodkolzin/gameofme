@@ -88,6 +88,12 @@ Read the reference for ideas and write our own code. Do not copy its source, ass
 
 These exist so agents can check their own work without a human watching a window.
 
+- **The app must be hostable in a web browser** (Bevy compiled to WebAssembly, target
+  `wasm32-unknown-unknown`). Required by the user on 2026-12-15. Nothing in `crates/app` may
+  assume a file system, a command line, threads or a terminal without a web alternative, and
+  `cargo check -p gameofme --target wasm32-unknown-unknown` must keep passing. The runner stays
+  a native tool. The web build itself (page, tooling, hosting) is deferred to a later
+  milestone; no web build has been run in a browser yet.
 - **Keep the simulation core separate from rendering.** `crates/sim` is a plain library with no
   engine, window or GPU dependency. `crates/app` is a thin Bevy layer over it for rendering and UI.
 - **The core is deterministic.** Given the same seed, rule set and step count it produces the
@@ -159,6 +165,9 @@ to read, the scope and what "done" means, since the brief is all it knows.
 
 When a new agent, hook, skill or workflow is added to the project, record it here in one line.
 
+- Agent `orchestrator` (`.claude/agents/orchestrator.md`): a main session that cannot edit
+  files, started with `claude --agent orchestrator`, for milestone 6. Its Bash can still write,
+  so that half of the limit is an instruction, not enforced.
 - Hook `.claude/hooks/fmt-on-edit.sh` (PostToolUse on Edit and Write): runs `cargo fmt --all`
   after any `.rs` file is edited. Never blocks.
 - Hook `.claude/hooks/clippy-on-stop.sh` (Stop and SubagentStop): when a `.rs` file has
