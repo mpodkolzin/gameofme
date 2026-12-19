@@ -19,6 +19,7 @@ fn cycle_with_a_bystander() -> RuleSet {
         from,
         to: by,
         probability: 0.05,
+        gain: 0.0,
     };
     let cycle = ConversionSet::new(25.0, vec![rule(0, 1), rule(1, 2), rule(2, 0)]).unwrap();
     RuleSet::random(4, Params::default(), &mut Rng::new(7))

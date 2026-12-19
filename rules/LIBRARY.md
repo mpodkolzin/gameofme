@@ -4,12 +4,13 @@ The library is the set of rule files in this directory that each produce one nam
 and are tested to keep producing it. `sample.toml` is the format sample and is not an entry.
 The file format is described in [`README.md`](README.md).
 
-There are ten entries of two kinds:
+There are eleven entries of two kinds:
 
 - **Nine static entries**, whose particles keep their colour: `frost`, `droplets`,
   `continents`, `archipelago`, `hot-gas`, `chasers`, `herds`, `drifters` and `boil`.
-- **One dynamic entry**, [`cycle`](#cycle), whose rule file has a `[conversion]` table, so
-  its particles change colour as it runs.
+- **Two dynamic entries**, whose particles change colour as they run: [`cycle`](#cycle),
+  whose rule file has a `[conversion]` table, and [`chain`](#chain), whose rule file has a
+  `[conversion]` and an `[energy]` table.
 
 Each static entry owns a **box**: a range on each of three metrics from the headless runner
 (`mean_speed`, `clustered_fraction`, `cluster_count`). The boxes are pairwise separated, so
@@ -21,14 +22,15 @@ The static boxes, the stability rules and the tests are in
 
 A dynamic entry is judged on how the populations of its colours move, so its box is a set of
 lower limits on three population figures (`survival_fraction`, `min_amplitude`,
-`min_cycles`). The dynamic boxes and their tests are in
+`min_cycles`); an entry with an `[energy]` table also has a range on `starved`, the number of
+starvations after the burn-in. The dynamic boxes and their tests are in
 `crates/runner/tests/dynamic_library.rs`; the design is `docs/design/07-dynamic-rules.md`.
 A dynamic box is not compared with the static boxes or with another dynamic box.
 
 ## How the figures were measured
 
-This section is about the nine static entries. The figures of the dynamic entry come from
-other commands, which its own section ([`cycle`](#cycle)) names.
+This section is about the nine static entries. The figures of the dynamic entries come
+from other commands, which their own sections ([`cycle`](#cycle) and [`chain`](#chain)) name.
 
 Every figure in the per-entry tables was printed by this command, and pasted from its output:
 
@@ -380,6 +382,63 @@ cargo run -q --release -p gameofme-runner -- rules/cycle.toml --seeds 1-20 --ste
   - A gas in motion throughout, with no clumps.
   - A long watch, 15 minutes or more (about 54,000 steps at 60 steps a second), may end with the whole field in a single colour that never changes again. That is the slow extinction measured above (seen once, at step 59,500 of seed 3012), not a fault of the app. `Shift+R` restarts the same seed.
 
+## chain
+
+A dynamic entry with energy. Predators (colour 0), prey (1) and grass (2): a predator turns the prey it touches into predators and gains energy, a predator that runs out of energy becomes grass, and grass becomes prey after a delay. The three populations rise and fall in turn, regularly. No colour was lost within 12,000 steps on 104 seeds or within 60,000 steps on 4 seeds.
+
+- **File:** [`chain.toml`](chain.toml)
+- **Kind:** dynamic, with energy. The file is format 3 and has a `[conversion]` and an `[energy]` table.
+- **Box:** `survival_fraction` at least 0.9; on every surviving seed, `min_amplitude` at least 0.2, `min_cycles` at least 11 and `starved` from 30,000 to 38,000. The run is 1,000 particles in a 1600x900 world for 12,000 steps, with the figures taken from step 1,000 on over a record every 10 steps. The box is the `chain` row of `DYNAMIC` in `crates/runner/tests/dynamic_library.rs`.
+- **Mechanism:**
+  - Conversion: a predator within the contact radius of 60 of a prey particle turns it into a predator with probability 0.004 per step and pair, and gains 1.5 of energy.
+  - Energy: every colour's drain is 1 per second, so energy reads as seconds. A predator starts with 3 and becomes grass at zero. Grass starts with 4 and becomes prey at zero. Prey never starve. The particle count is fixed.
+  - Forces: predators are drawn to prey (0.6) and prey are pushed from predators (-0.6); both are pushed from their own kind (-0.3); grass has an all-zero row. The parameters are the defaults.
+  - The particles are a moving gas with no clusters: the mean speed is about 10.5 (10.4 to 10.6 on the tuning seeds) and `cluster_count` is at most 0.1 as a run mean.
+
+Tuning seeds 1-20, measured on 2026-12-19 (commit `36cef32` with the uncommitted work of milestone 7 stage 2 in the working tree) with:
+
+```text
+cargo run -q --release -p gameofme-runner -- rules/chain.toml --seeds 1-20 --steps 12000 --burn-in 1000 --population-every 10
+```
+
+| Figure | Seeds 1-20 |
+|---|---|
+| seeds that survived | 20 of 20 |
+| `min_amplitude`, per seed | 0.545 to 0.698 |
+| `min_cycles`, per seed | 15 to 16 |
+| `starved`, per seed | 33,515 to 34,692 |
+| `converted`, per seed | 16,784 to 17,133 |
+| `period_steps`, per colour and seed | 628 to 651 |
+| `phase` of colour 2 (grass) | 0.37 to 0.39 |
+| `phase` of colour 1 (prey) | 0.69 to 0.71 |
+
+- **Order of the peaks:** predators, then grass about 0.37 of a period later, then prey at about 0.70. That is the order of the chain: a predator peak starves into grass, and the grass regrows into prey.
+- **Size of the rounds** (from the raw counts, seeds 1-20): a typical peak is 0.84 of the particles for predators, 0.77 for grass and 0.56 for prey. The mean shares are 0.42, 0.37 and 0.21. Predators fall to 56 particles at the lowest and prey to 2.
+- **Held-out seeds 101-120** (run once on 2026-12-19, after the file and the box were settled; the designer's runner call): 20 of 20 survived; `min_amplitude` 0.539 to 0.709; `min_cycles` 15 to 16; `starved` 33,546 to 34,765. Every seed is inside the box.
+- **The designer's confirmation run** (not printed by any test): seeds 201-264, the box's run: 64 of 64 survived, `min_amplitude` 0.306 to 0.713, `min_cycles` 14 to 16, `starved` 33,202 to 34,926, lowest predator count 45. Two of the 64 seeds had a `min_amplitude` below 0.4 (0.306 on seed 225 and 0.369 on seed 245).
+- **Long run:** seeds 301-304 at 60,000 steps (`--population-every 20`): 4 of 4 survived, no colour at zero on any record, 89 to 90 cycles, period 645 to 649. Predators cannot come back from zero, so a much longer run may still lose them; this has not been seen.
+- **What `starved` counts:** both the predators that become grass and the grass that becomes prey. A particle that goes once round the chain is converted once and starves twice, so `starved` is about twice `converted`.
+- **What `amplitude` says here:** the rounds are regular, so `amplitude` (highest share minus lowest in the window) is close to the typical swing of a round: for prey a median swing of 0.55 against a reported 0.55 to 0.70. In `cycle` it is about double the typical swing.
+- **The runner's figures against the raw counts** (the designer's script, 104 runs): `cycles` agrees with a count of the swings to within one or two. No colour was at zero on any record, so `survived` reads these runs correctly. In variants with probability 0.008, prey are eaten to the last one in every round and come back from grass; three such runs whose last record fell in that gap were reported as lost while predators and grass were alive. `survived` therefore under-reports for a rule set whose prey reach zero, and this entry was tuned so that they do not.
+- **The control:** with the `[conversion]` and `[energy]` tables removed, every amplitude is exactly 0. (Asserted by the suite's control; not measured by the designer.)
+- **Size matters less than for `cycle`** (the designer's runner calls, 12,000 steps; not printed by any test):
+  - 2,000 particles in a 2263x1273 world (the same density), seeds 2001-2006: 6 of 6 survived, `min_amplitude` 0.543 to 0.656, `min_cycles` 15 to 16, period 634 to 653, `starved` 66,859 to 68,796. The swing does not shrink with the particle count; `starved` doubles with it, so the `starved` range of the box holds at 1,000 particles only.
+  - 300 particles in an 876x493 world, seeds 1-20: 20 of 20 survived, `min_amplitude` 0.543 to 0.793, `min_cycles` 15 to 16. Predators fall to 9 particles and prey reach zero on some records.
+- **What the values do** (the box's run on seeds 1-20; the designer's runner calls, not printed by any test):
+  - The entry needs its forces. With an all-zero matrix and the same tables the particles settle into a still lattice (mean speed 0), `min_amplitude` is 0.162 to 0.335 and the period wanders from 559 to 891 steps: outside the box on some seeds.
+  - Half the chase (0.3 and -0.3) stays in the box with a mean speed of about 7.3. Without the two self weights `min_amplitude` falls to 0.216 to 0.503.
+  - The probability sets the depth of the rounds: 0.003 gave a `min_amplitude` as low as 0.211 on seeds 201-264; 0.0035 and 0.005 are inside the box; at 0.005 prey reach zero on some records, and at 0.008 in every round.
+  - Inside the box on all 20 seeds, one value changed at a time: contact radius 55 and 65; gain 1.25 and 1.75; predator energy 2.5 and 3.5; grass delay 3.5 and 4.5; predator drain 0.9 and 1.1; grass drain 0.9 and 1.1. `starved` moved between 31,093 and 37,383 across these.
+  - No lever is as sharp as the contact radius is for `cycle`. The closest to an edge are the probability downward (0.003) and the gain upward (1.75 gave a lowest `min_amplitude` of 0.322).
+  - Nothing measures where a colour is or which way it moves. Whether predators visibly pursue prey is not known.
+- **Seen at the window:** not yet.
+- **What a person should look for:**
+  - A round about every 11 seconds (a period of about 640 steps at 60 steps a second): the field mostly predators, then mostly grass, then a bloom of prey that the remaining predators eat into.
+  - During the prey bloom, predators closing on prey and prey moving away from predators. Say whether it reads as pursuit or as jitter. No metric can tell.
+  - Grass sitting nearly still while the other two colours move through it.
+  - Whether the predator colour spreads through the prey as fronts or appears everywhere at once.
+  - At the low point a few dozen predators should remain. If the field ever becomes all prey and stays so, the predators have died out, which no measured run has shown; record the seed and the time.
+
 ## Window checklist
 
 For a person. Run each command, watch for a minute or more, and record the date and what was
@@ -401,6 +460,8 @@ the window shows the state the figures describe.
 - [ ] `cargo run -p gameofme -- 1 --rules rules/boil.toml`: trains forming and breaking; is there turnover, and is it a different behaviour from `herds` (the files differ in five values, the metrics in clustered fraction only)?
 - [ ] `cargo run -p gameofme -- 1 --rules rules/cycle.toml`: the dynamic entry, not seen by anyone. The most numerous colour should change about once a second, a full round in roughly 3 seconds, and each colour's swell should be followed by the swell of the colour that converts it (the panel lists the conversion rules as `by + from -> to`); does it read as travelling fronts or as a uniform flicker? (The times assume the title bar shows 60 steps a second.)
 - [ ] The same command, left running for 15 minutes or more: the field may end in a single colour that never changes again. That is the slow extinction of the `cycle` section (measured once, at step 59,500 of another seed), not a fault of the app; record whether and when it happened.
+- [ ] `cargo run -p gameofme -- 1 --rules rules/chain.toml`: the energy entry, not seen by anyone. Watch for two minutes (about ten rounds). The field should turn mostly predators, then mostly grass, then a bloom of prey, about every 11 seconds. Do predators close on prey and prey move away, or is it jitter? Does grass sit still? Does the predator colour spread as fronts or everywhere at once? (The times assume the title bar shows 60 steps a second.)
+- [ ] `cargo run -p gameofme -- 225 --rules rules/chain.toml`, for two minutes: the fresh seed with the smallest swing measured (`min_amplitude` 0.306 over its first 12,000 steps, about 3 minutes). Record whether the rounds look visibly shallower than on seed 1.
 
 ## Targets not in the library
 
@@ -430,20 +491,20 @@ reproduce.
   an oscillation of speed or clustering cannot be certified without a metric computed from
   their time series, which the runner's report does not keep. (That was written for the
   static library and is still true of speed and clustering. Since milestone 7 the runner
-  keeps a time series of the colour counts on request, and the dynamic entry `cycle`
-  oscillates in those; it is a different thing from this target, whose particles keep their
-  colour.)
+  keeps a time series of the colour counts on request, and the dynamic entries `cycle` and
+  `chain` oscillate in those; that is a different thing from this target, whose particles
+  keep their colour.)
 
 ## What the metrics cannot see
 
 The static boxes use three numbers. These are the things the designers needed and could not
-measure, and they are why every entry still needs a person at the window. The dynamic entry
-adds one more, where the colours are, which is in the first item:
+measure, and they are why every entry still needs a person at the window. The dynamic
+entries add one more, where the colours are, which is in the first item:
 
 - **Colour.** The colour composition of a cluster, or how segregated the colours are. "Mixed",
-  "land only" and "side by side in bands" are all unverified for this reason. For `cycle`,
-  the population figures count each colour and do not say where it is, so travelling fronts
-  and a change everywhere at once read the same.
+  "land only" and "side by side in bands" are all unverified for this reason. For `cycle`
+  and `chain`, the population figures count each colour and do not say where it is, so
+  travelling fronts and a change everywhere at once read the same.
 - **Direction of motion.** Whether neighbours move the same way (velocity alignment), the
   velocity of a cluster's centre of mass, and whether a heading persists. Pursuit against
   jitter, and travelling against vibrating in place, cannot be told apart.

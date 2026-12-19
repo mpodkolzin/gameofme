@@ -1,0 +1,41 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 2
+name = "cycle"
+description = """
+Three colours that convert each other in a ring. The three colour counts rise and fall in
+turn: a colour's peak is typically about 45% of the particles, the colour that converts it
+peaks next, then the third, and a round takes about 200 steps, irregularly (measured at
+1,000 particles in a 1600x900 world). No colour was lost in runs of 6,000 and 20,000 steps,
+but a colour can be lost in a very long run (seen once, at about 60,000 steps), and the
+field is then one colour for good.
+Each colour is pushed away by its own kind, drawn to the colour it converts and pushed away
+by the colour that converts it; the particles stay a moving gas with no clusters. Contact
+reaches to 60, well past the repulsion radius, and converts rarely (2% per step and pair).
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# The number of rows is the number of colours; every row has that many entries.
+matrix = [
+    [-0.3,  0.6, -0.3],
+    [-0.3, -0.3,  0.6],
+    [ 0.6, -0.3, -0.3],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+# A particle of colour `by` within `radius` of one of colour `from` turns it into `to`
+# with this probability per step and per pair; 1.0 is certain.
+[conversion]
+radius = 60.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.02 },
+    { by = 1, from = 2, to = 1, probability = 0.02 },
+    { by = 2, from = 0, to = 2, probability = 0.02 },
+]

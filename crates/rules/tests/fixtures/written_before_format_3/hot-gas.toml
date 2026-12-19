@@ -1,0 +1,29 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 1
+name = "hot-gas"
+description = """
+A hot gas: every particle streaks its own way, colours stay evenly mixed, and nothing gathers
+for more than a moment. Each colour is drawn to the next three round the ring and flees the
+previous two: twelve of the fifteen colour pairs are pursuits and the three opposite pairs
+attract each other. Mild self-repulsion stops same-colour knots; very low friction keeps it fast.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# The number of rows is the number of colours; every row has that many entries.
+matrix = [
+    [-0.5,  1.0,  1.0,  1.0, -1.0, -1.0],
+    [-1.0, -0.5,  1.0,  1.0,  1.0, -1.0],
+    [-1.0, -1.0, -0.5,  1.0,  1.0,  1.0],
+    [ 1.0, -1.0, -1.0, -0.5,  1.0,  1.0],
+    [ 1.0,  1.0, -1.0, -1.0, -0.5,  1.0],
+    [ 1.0,  1.0,  1.0, -1.0, -1.0, -0.5],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 0.15
+max_speed = 200.0

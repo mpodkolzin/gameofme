@@ -3,8 +3,9 @@
 //! that box when it is run.
 //!
 //! **Static and dynamic entries.** This suite owns the *static* entries: the rule files
-//! without a `[conversion]` table, whose colours never change. A *dynamic* entry (a file whose
-//! rule set has `conversions()`) is told apart by loading it, has no row in [`TARGETS`] and is
+//! with neither a `[conversion]` nor an `[energy]` table, whose colours never change. A
+//! *dynamic* entry (a file whose rule set has `conversions()` or `energy()`; see
+//! [`is_dynamic`]) is told apart by loading it, has no row in [`TARGETS`] and is
 //! not run here: its box is a row of `DYNAMIC` in `tests/dynamic_library.rs`, which checks
 //! population figures instead of these metrics. The two tables are disjoint, and between them
 //! they cover every file but the sample: a static file without a row fails here, a dynamic
@@ -86,9 +87,10 @@ const fn at_least(low: f64) -> (f64, f64) {
     (low, f64::INFINITY)
 }
 
-/// The static library: one row per file in `rules/` without a `[conversion]` table, other
-/// than `sample.toml`. Bounds are those of section 2.5 of the design. A file with the table
-/// is a dynamic entry and has its row in `tests/dynamic_library.rs` instead.
+/// The static library: one row per file in `rules/` with neither a `[conversion]` nor an
+/// `[energy]` table, other than `sample.toml`. Bounds are those of section 2.5 of the design.
+/// A file with either table is a dynamic entry and has its row in `tests/dynamic_library.rs`
+/// instead.
 #[rustfmt::skip]
 const TARGETS: &[Target] = &[
     Target { slug: "frost",       speed: at_most(3.0),    clustered: at_most(0.02),  clusters: ANY },
@@ -173,35 +175,42 @@ fn rule_path(stem: &str) -> PathBuf {
     rules_dir().join(format!("{stem}.toml"))
 }
 
-/// The stems of the dynamic entries of `rules/`, sorted: the files whose rule set has
-/// conversions. A file that does not load is not listed, so it is treated as static and
+/// Whether a loaded rule file is a dynamic entry: its rule set has conversions or energy
+/// rules, either of which changes colours during a run (design 07, section 12.7). The same
+/// question is asked the same way by `tests/dynamic_library.rs`.
+fn is_dynamic(file: &RuleFile) -> bool {
+    file.rules.conversions().is_some() || file.rules.energy().is_some()
+}
+
+/// The stems of the dynamic entries of `rules/`, sorted: the files for which [`is_dynamic`]
+/// holds. A file that does not load is not listed, so it is treated as static and
 /// `every_rule_file_loads_and_is_named_after_its_file` reports it.
 fn dynamic_stems() -> Vec<String> {
     rule_file_stems()
         .into_iter()
-        .filter(|stem| load(&rule_path(stem)).is_ok_and(|file| file.rules.conversions().is_some()))
+        .filter(|stem| load(&rule_path(stem)).is_ok_and(|file| is_dynamic(&file)))
         .collect()
 }
 
 /// Checks the split of `rules/` between the two tables, as this suite sees it: no slug of
 /// [`TARGETS`] (given as `slugs`) may be a dynamic entry (`dynamic`, the stems of the files
-/// with a `[conversion]` table), and the sample may not be dynamic either, since nothing
+/// with a `[conversion]` or an `[energy]` table), and the sample may not be dynamic either, since nothing
 /// would then check it.
 fn split_failures(slugs: &[&str], dynamic: &[&str]) -> Vec<String> {
     let mut failures = Vec::new();
     for slug in slugs {
         if dynamic.contains(slug) {
             failures.push(format!(
-                "{slug}: has a row in TARGETS, but rules/{slug}.toml has a [conversion] table: \
-                 it is a dynamic entry, and its row belongs in DYNAMIC in \
+                "{slug}: has a row in TARGETS, but rules/{slug}.toml has a [conversion] or an \
+                 [energy] table: it is a dynamic entry, and its row belongs in DYNAMIC in \
                  crates/runner/tests/dynamic_library.rs"
             ));
         }
     }
     if dynamic.contains(&SAMPLE) {
         failures.push(format!(
-            "{SAMPLE}: rules/{SAMPLE}.toml has a [conversion] table; the format sample is \
-             static"
+            "{SAMPLE}: rules/{SAMPLE}.toml has a [conversion] or an [energy] table; the format \
+             sample is static"
         ));
     }
     failures
@@ -372,15 +381,67 @@ fn the_split_check_rejects_a_dynamic_entry_in_the_static_table() {
     assert_eq!(
         split_failures(&["frost", "cycle"], &["cycle"]),
         [
-            "cycle: has a row in TARGETS, but rules/cycle.toml has a [conversion] table: it is a \
-             dynamic entry, and its row belongs in DYNAMIC in \
+            "cycle: has a row in TARGETS, but rules/cycle.toml has a [conversion] or an \
+             [energy] table: it is a dynamic entry, and its row belongs in DYNAMIC in \
              crates/runner/tests/dynamic_library.rs"
         ]
     );
     assert_eq!(
         split_failures(&["frost"], &["sample"]),
-        ["sample: rules/sample.toml has a [conversion] table; the format sample is static"]
+        [
+            "sample: rules/sample.toml has a [conversion] or an [energy] table; the format \
+             sample is static"
+        ]
     );
+}
+
+/// A rule file of format 3 with an `[energy]` table and no `[conversion]` table: three
+/// colours, each turning into the next when its energy runs out.
+const ENERGY_ALONE: &str = r#"format = 3
+name = "timers"
+description = "A file of the rule library's own tests."
+
+matrix = [
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+[energy]
+initial = [2.0, 2.0, 2.0]
+drain = [1.0, 1.0, 1.0]
+starve_to = [1, 2, 0]
+"#;
+
+#[test]
+fn a_rule_file_is_dynamic_when_it_has_conversions_or_energy() {
+    // Energy alone: no conversions, and still not this table's to run.
+    let timers = parse(ENERGY_ALONE).expect("the energy file loads");
+    assert!(timers.rules.conversions().is_none() && timers.rules.energy().is_some());
+    assert!(is_dynamic(&timers));
+
+    // The same file without its table is static.
+    let plain = RuleFile {
+        rules: timers.rules.with_energy(None).unwrap(),
+        ..timers
+    };
+    assert!(!is_dynamic(&plain));
+
+    // In `rules/`: the sample is static, and `cycle` is dynamic by its conversions alone.
+    assert!(!is_dynamic(&load(&rule_path(SAMPLE)).unwrap()));
+    let cycle = load(&rule_path("cycle")).unwrap();
+    assert!(cycle.rules.conversions().is_some() && cycle.rules.energy().is_none());
+    assert!(is_dynamic(&cycle));
+    assert!(dynamic_stems().contains(&"cycle".to_owned()));
+    assert!(!dynamic_stems().contains(&SAMPLE.to_owned()));
 }
 
 #[test]
@@ -429,8 +490,8 @@ fn the_directory_and_the_table_agree() {
         .collect();
     assert_eq!(
         static_stems, expected,
-        "left: the stems of the rules/*.toml without a [conversion] table; right: the slugs \
-         in TARGETS plus {SAMPLE:?}"
+        "left: the stems of the rules/*.toml with neither a [conversion] nor an [energy] \
+         table; right: the slugs in TARGETS plus {SAMPLE:?}"
     );
 }
 

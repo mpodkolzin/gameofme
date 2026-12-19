@@ -194,6 +194,31 @@ pub fn colour_counts(particles: &Particles, colours: usize) -> Vec<u32> {
     counts
 }
 
+/// The mean energy of the particles of each colour: entry `c` is the sum of the energies of
+/// the particles whose colour index is `c`, taken in particle order in `f64`, divided by
+/// their number. One pass over the particles.
+///
+/// The length is always `colours`. A colour with no particle has 0.0, and every entry is 0.0
+/// when the particles carry no energy ([`Particles::energy`] is empty: the rule set has no
+/// energy rules). A particle whose colour index is `colours` or above is not counted, as in
+/// [`colour_counts`].
+pub fn mean_energy(particles: &Particles, colours: usize) -> Vec<f64> {
+    let mut sums = vec![0.0_f64; colours];
+    let mut counts = vec![0u32; colours];
+    for (&colour, &energy) in particles.colours().iter().zip(particles.energy()) {
+        if let Some(sum) = sums.get_mut(usize::from(colour)) {
+            *sum += f64::from(energy);
+            counts[usize::from(colour)] += 1;
+        }
+    }
+    for (sum, &count) in sums.iter_mut().zip(&counts) {
+        if count > 0 {
+            *sum /= f64::from(count);
+        }
+    }
+    sums
+}
+
 /// The size of every connected component under "toroidal distance below `link_radius`",
 /// largest first. The simulation must hold between 1 and `u32::MAX` particles.
 fn component_sizes<N: NeighbourSearch>(sim: &Simulation<N>, link_radius: f32) -> Vec<u32> {

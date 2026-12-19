@@ -1506,7 +1506,7 @@ fn verifier_e2e_a_rule_set_tuned_by_keys_in_the_whole_game_is_saved_for_the_runn
     let save_dir = dir.join("saved-rules");
     let host = native(workspace("rules"), save_dir.clone(), &["7"]);
     let setup = run_setup(&host);
-    assert_eq!(setup.status, "library: 11 entries");
+    assert_eq!(setup.status, "library: 12 entries");
 
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)

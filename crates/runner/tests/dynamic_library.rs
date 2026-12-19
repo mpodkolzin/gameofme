@@ -1,10 +1,11 @@
 //! Tests of the dynamic entries of the rule library: the rule files in `rules/` whose rule set
-//! has conversions (a `[conversion]` table), so that particles change colour as they run.
+//! has conversions (a `[conversion]` table) or energy rules (an `[energy]` table), so that
+//! particles change colour as they run.
 //!
 //! The specification is `docs/design/07-dynamic-rules.md`: section 6 for the population
-//! figures, section 8 ("Done when") for what an entry must show, and task 7 of section 10 for
-//! this file. The static entries (no conversions) belong to `tests/rule_library.rs`, whose
-//! boxes are ranges of speed and clustering. A dynamic entry is judged on how its colours'
+//! figures, section 8 ("Done when") for what an entry must show, task 7 of section 10 for
+//! this file, and section 12.7 for what energy adds to it. The static entries (neither table)
+//! belong to `tests/rule_library.rs`, whose boxes are ranges of speed and clustering. A dynamic entry is judged on how its colours'
 //! populations move instead, so its box is a row of [`DYNAMIC`] here:
 //!
 //! - **survival**: `summary.population.survival_fraction`, the share of the seeds in which
@@ -12,17 +13,21 @@
 //! - **amplitude**: in every surviving seed, `runs[i].population.min_amplitude`, the smallest
 //!   swing in share (`max_share - min_share`) among the colours the conversions act on;
 //! - **cycles**: in every surviving seed, `runs[i].population.min_cycles`, the fewest whole
-//!   swings among those colours.
+//!   swings among those colours;
+//! - **starved**, for an entry with an `[energy]` table and only for one: in every surviving
+//!   seed, `runs[i].population.energy.starved`, the starvations in the steps after the
+//!   burn-in. A row has this limit exactly when its file has the table; the directory test
+//!   fails, naming the entry, for a limit without the table and for the table without a limit.
 //!
-//! A seed that did not survive counts against the survival limit and is left out of the other
-//! two. A run in which no seed survived fails whatever the survival limit is: the amplitude
-//! and cycle limits would otherwise pass with nothing to check.
+//! A seed that did not survive counts against the survival limit and is left out of the
+//! others. A run in which no seed survived fails whatever the survival limit is: the other
+//! limits would otherwise pass with nothing to check.
 //!
 //! **The split.** Which table an entry belongs to is decided by loading its file and asking
-//! `rules.conversions().is_some()`. A dynamic file needs a row in [`DYNAMIC`] and a static
+//! `rules.conversions().is_some() || rules.energy().is_some()`. A dynamic file needs a row in [`DYNAMIC`] and a static
 //! file needs a row in `TARGETS` (`tests/rule_library.rs`); the directory test here fails,
 //! naming the file, when a dynamic file has no row, when a row names no file, and when a row
-//! names a static file. Today `rules/` has one dynamic entry, `cycle`. With an empty table every
+//! names a static file. Today `rules/` has two dynamic entries, `cycle` and `chain`. With an empty table every
 //! test that walks it passes and says in its output that there is nothing to run.
 //!
 //! **The figures are weak in known ways**, and a box built on them inherits every one. They
@@ -44,14 +49,30 @@
 //!
 //! The steps a rule-designer follows, in order:
 //!
-//! 1. Write `rules/<slug>.toml` in format 2 with its `[conversion]` table (the format is in
-//!    `rules/README.md`); `name` is the slug, and `description` is not empty.
+//! 1. Write `rules/<slug>.toml` with its `[conversion]` table (format 2), its `[energy]`
+//!    table (format 3) or both (the format is in `rules/README.md`); `name` is the slug, and
+//!    `description` is not empty.
 //! 2. Add a row to [`DYNAMIC`] with [`entry`], using the design's starting limits
 //!    (`at_least(0.6)`, `at_least(0.15)`, `at_least(3.0)`) until there are measurements. The
 //!    run settings are [`STANDARD_SHAPE`] and the seeds [`TUNING_SEEDS`] and
 //!    [`HELD_OUT_SEEDS`] unless the row says otherwise; open question 1 of the design allows
 //!    an entry 2,000 particles, written as
 //!    `DynamicTarget { shape: RunShape { particles: 2000, ..STANDARD_SHAPE }, ..entry(..) }`.
+//!
+//!    An entry with an `[energy]` table also needs a `starved` limit, which [`entry`] leaves
+//!    out, and may need a longer run than the standard 6,000 steps. Both are written the same
+//!    way; the starting row of design section 12.7 is
+//!
+//!    ```text
+//!    DynamicTarget {
+//!        shape: RunShape { steps: 12_000, ..STANDARD_SHAPE },
+//!        starved: Some(at_least(10_000.0)),
+//!        ..entry("<slug>", at_least(0.8), at_least(0.2), at_least(8.0))
+//!    },
+//!    ```
+//!
+//!    `tests/verifier_dynamic_row_pin.rs` pins the rows of [`DYNAMIC`] as source text, so a
+//!    new row is added there too.
 //! 3. Run the fast tests. The directory check must pass, and the quick check runs the entry
 //!    small (see [`quick_shape`]) for about a second:
 //!
@@ -61,7 +82,8 @@
 //!    ```
 //!
 //! 4. Tune the file on the tuning seeds only, with the runner or with the full-size check on
-//!    those seeds, which prints the figures of every seed:
+//!    those seeds, which prints the figures of every seed (`--steps` is the row's, so 12000
+//!    for a row that says so):
 //!
 //!    ```text
 //!    cargo run -q --release -p gameofme-runner -- rules/<slug>.toml --seeds 1-20 --steps 6000 --burn-in 1000 --population-every 10
@@ -79,7 +101,7 @@
 //! 6. Add the `## <slug>` section to `rules/LIBRARY.md` with the measured figures
 //!    (`tests/rule_library.rs` requires the heading), add the entry's row to
 //!    `tests/golden_state.rs` and raise the counts that pin the library's size (that file's
-//!    table check, `load_dir_on_the_library_gives_eleven_files_in_name_order` in
+//!    table check, `load_dir_on_the_library_gives_twelve_files_in_name_order` in
 //!    `crates/rules/tests/dir_and_save.rs`, and the tests of `crates/app` that list the
 //!    library the native host reads: in `host.rs`, `main.rs` and `verifier_m6.rs`).
 //!
@@ -156,6 +178,10 @@ struct DynamicTarget {
     min_amplitude: (f64, f64),
     /// Bounds on `population.min_cycles` of every surviving seed.
     min_cycles: (f64, f64),
+    /// Bounds on `population.energy.starved` of every surviving seed: the starvations in the
+    /// steps after the burn-in. `Some` exactly when the entry's file has an `[energy]` table
+    /// ([`starved_limit_failure`] refuses the two other cases).
+    starved: Option<(f64, f64)>,
 }
 
 /// A range bounded below only.
@@ -163,8 +189,9 @@ const fn at_least(low: f64) -> (f64, f64) {
     (low, f64::INFINITY)
 }
 
-/// A row with the standard run and seeds. `survival` is capped at 1, which is all a fraction
-/// can be; the other two are as given.
+/// A row with the standard run and seeds and without a `starved` limit, which is the row of an
+/// entry without energy. `survival` is capped at 1, which is all a fraction can be; the other
+/// two are as given.
 const fn entry(
     slug: &'static str,
     survival: (f64, f64),
@@ -179,17 +206,21 @@ const fn entry(
         survival: (survival.0, survival.1.min(1.0)),
         min_amplitude,
         min_cycles,
+        starved: None,
     }
 }
 
-/// The dynamic library: one row per file in `rules/` that has a `[conversion]` table. A new
-/// row starts with the design's limits until there are measurements:
+/// The dynamic library: one row per file in `rules/` that has a `[conversion]` or an
+/// `[energy]` table. A new row starts with the design's limits until there are measurements:
 ///
 /// ```text
 /// entry("<slug>", at_least(0.6), at_least(0.15), at_least(3.0)),
 /// ```
+///
+/// A row of an entry with an `[energy]` table also sets `starved`, and may set its own
+/// `shape`; step 2 of "Adding a dynamic entry" in the header shows how.
 const DYNAMIC: &[DynamicTarget] = &[
-    // `cycle`: the standard run and seeds. The limits are the designer's, set from
+    // `cycle`: the standard run and seeds, and no `starved` limit (it has no energy). The limits are the designer's, set from
     // measurement and below every figure measured before the held-out seeds were run:
     // - tuning seeds 1-20: survival 1.0 (20 of 20), lowest `min_amplitude` 0.351, lowest
     //   `min_cycles` 20;
@@ -201,6 +232,24 @@ const DYNAMIC: &[DynamicTarget] = &[
     // 20 seeds keep all three colours over 6,000 steps; the quick check asserts nothing
     // about survival, and nothing at that size should.
     entry("cycle", at_least(0.9), at_least(0.25), at_least(15.0)),
+    // `chain`: an entry with energy, so it has a `starved` limit, and a run of 12,000 steps
+    // (a round takes about 640 steps); the other settings and the seeds are the standard
+    // ones. The limits are the designer's, set from measurement and settled before the
+    // held-out seeds were run:
+    // - tuning seeds 1-20: survival 1.0 (20 of 20), `min_amplitude` 0.545 to 0.698,
+    //   `min_cycles` 15 to 16, `starved` 33,515 to 34,692.
+    // The held-out seeds 101-120 were then run once by the designer, on 2026-12-19: 20 of 20
+    // survived, `min_amplitude` 0.539 to 0.709, `min_cycles` 15 to 16, `starved` 33,546 to
+    // 34,765.
+    // `starved` grows with the particle count, so its range holds at 1,000 particles only.
+    DynamicTarget {
+        shape: RunShape {
+            steps: 12_000,
+            ..STANDARD_SHAPE
+        },
+        starved: Some((30_000.0, 38_000.0)),
+        ..entry("chain", at_least(0.9), at_least(0.2), at_least(11.0))
+    },
 ];
 
 /// The table as a function's result, so that code which asks whether it is empty asks at run
@@ -258,14 +307,48 @@ fn library_entries(dir: &Path) -> Vec<Entry> {
         .collect()
 }
 
-/// Whether a loaded rule file is a dynamic entry.
+/// Whether a loaded rule file is a dynamic entry: its rule set has conversions or energy
+/// rules, either of which changes colours during a run.
 fn is_dynamic(file: &RuleFile) -> bool {
-    file.rules.conversions().is_some()
+    file.rules.conversions().is_some() || file.rules.energy().is_some()
+}
+
+/// The tables that make `file` a dynamic entry, as words for a message.
+fn dynamic_tables(file: &RuleFile) -> &'static str {
+    match (
+        file.rules.conversions().is_some(),
+        file.rules.energy().is_some(),
+    ) {
+        (true, true) => "it has a [conversion] and an [energy] table",
+        (true, false) => "it has a [conversion] table",
+        (false, true) => "it has an [energy] table",
+        (false, false) => "it has neither a [conversion] nor an [energy] table",
+    }
+}
+
+/// The part of the row check that needs the entry's file: a row has a `starved` limit exactly
+/// when the file has an `[energy]` table. A limit without the table would be checked against
+/// figures the runner does not give, and the table without a limit would leave the one figure
+/// that shows energy at work unchecked.
+fn starved_limit_failure(target: &DynamicTarget, file: &RuleFile) -> Option<String> {
+    let slug = target.slug;
+    match (target.starved, file.rules.energy().is_some()) {
+        (Some(_), false) => Some(format!(
+            "{slug}: the row has a `starved` limit, but {slug}.toml has no [energy] table: \
+             nothing can starve, so the row's `starved` must be None"
+        )),
+        (None, true) => Some(format!(
+            "{slug}: {slug}.toml has an [energy] table, but the row has no `starved` limit: \
+             give the row `starved: Some(..)` (design section 12.7 starts at \
+             `Some(at_least(10_000.0))`)"
+        )),
+        (Some(_), true) | (None, false) => None,
+    }
 }
 
 /// Checks a directory's rule files against the rows of a table (`slugs`, in table order):
 ///
-/// - a dynamic file (one with a `[conversion]` table) has exactly one row;
+/// - a dynamic file (one with a `[conversion]` or an `[energy]` table) has exactly one row;
 /// - a row names a file of the directory, and that file loads and is dynamic.
 ///
 /// A static file without a row here is not a failure of this check: it answers to `TARGETS`
@@ -274,10 +357,12 @@ fn is_dynamic(file: &RuleFile) -> bool {
 fn table_failures(entries: &[Entry], slugs: &[&str]) -> Vec<String> {
     let mut failures = Vec::new();
     for (stem, loaded) in entries {
-        if loaded.as_ref().is_ok_and(is_dynamic) && !slugs.contains(&stem.as_str()) {
+        let Ok(file) = loaded else { continue };
+        if is_dynamic(file) && !slugs.contains(&stem.as_str()) {
             failures.push(format!(
-                "{stem}.toml: a dynamic rule file (it has a [conversion] table) with no row in \
-                 DYNAMIC in crates/runner/tests/dynamic_library.rs"
+                "{stem}.toml: a dynamic rule file ({}) with no row in DYNAMIC in \
+                 crates/runner/tests/dynamic_library.rs",
+                dynamic_tables(file)
             ));
         }
     }
@@ -295,8 +380,8 @@ fn table_failures(entries: &[Entry], slugs: &[&str]) -> Vec<String> {
                 "{slug}: a row in DYNAMIC whose file does not load: {error}"
             )),
             Some((_, Ok(file))) if !is_dynamic(file) => failures.push(format!(
-                "{slug}: a row in DYNAMIC, but {slug}.toml has no [conversion] table: it is a \
-                 static entry, and its row belongs in TARGETS in \
+                "{slug}: a row in DYNAMIC, but {slug}.toml has neither a [conversion] nor an \
+                 [energy] table: it is a static entry, and its row belongs in TARGETS in \
                  crates/runner/tests/rule_library.rs"
             )),
             Some((_, Ok(_))) => {}
@@ -383,6 +468,18 @@ fn row_failures(failures: &mut Vec<String>, target: &DynamicTarget) {
                 .to_owned(),
         );
     }
+    if let Some((low, high)) = target.starved {
+        let is_range = low.is_finite() && low >= 0.0 && high >= low;
+        if !is_range {
+            fail(format!("starved bounds {low}..{high} are not a range"));
+        } else if low <= 0.0 && high == f64::INFINITY {
+            fail(
+                "starved has no bound on either side: the limit would accept any count, a run \
+                 in which nothing starves included"
+                    .to_owned(),
+            );
+        }
+    }
 }
 
 /// The fewest records a row's window (the records from the burn-in on) may hold. Ten is far
@@ -390,12 +487,21 @@ fn row_failures(failures: &mut Vec<String>, target: &DynamicTarget) {
 const MIN_WINDOW_RECORDS: u64 = 10;
 
 /// Everything the directory test reports for the rule files `entries` and the rows of
-/// `table`: [`table_failures`], then [`row_failures`] of every row in table order.
+/// `table`: [`table_failures`], then for every row in table order its [`row_failures`] and,
+/// when its file loads and is dynamic, its [`starved_limit_failure`].
 fn library_failures(entries: &[Entry], table: &[DynamicTarget]) -> Vec<String> {
     let slugs: Vec<&str> = table.iter().map(|target| target.slug).collect();
     let mut failures = table_failures(entries, &slugs);
     for target in table {
         row_failures(&mut failures, target);
+        let file = entries
+            .iter()
+            .find(|(stem, _)| stem == target.slug)
+            .and_then(|(_, loaded)| loaded.as_ref().ok());
+        // A row for a static file is reported as such above, and not a second time here.
+        if let Some(file) = file.filter(|file| is_dynamic(file)) {
+            failures.extend(starved_limit_failure(target, file));
+        }
     }
     failures
 }
@@ -413,7 +519,7 @@ fn every_dynamic_rule_file_has_a_row_and_every_row_a_dynamic_file() {
     if table.is_empty() {
         eprintln!(
             "dynamic_library: rules/ has no dynamic entry: none of its {} rule files has a \
-             [conversion] table, and DYNAMIC has no row",
+             [conversion] or an [energy] table, and DYNAMIC has no row",
             entries.len()
         );
     }
@@ -433,6 +539,9 @@ struct SeedFigures {
     min_amplitude: f64,
     /// `runs[i].population.min_cycles`.
     min_cycles: f64,
+    /// `runs[i].population.energy.starved`; `None` when the run has no energy figures, which
+    /// is when the rule set has no energy rules.
+    starved: Option<u64>,
 }
 
 /// The figures of one run that the box reads. The checks take these and not a [`Report`], so
@@ -460,6 +569,7 @@ impl Figures {
                     survived: population.survived,
                     min_amplitude: population.min_amplitude,
                     min_cycles: population.min_cycles as f64,
+                    starved: population.energy.as_ref().map(|energy| energy.starved),
                 })
             })
             .collect::<Option<Vec<SeedFigures>>>()?;
@@ -530,6 +640,44 @@ fn check_swings(
     }
 }
 
+/// The starvation limit: every surviving seed's count of starvations after the burn-in is
+/// inside the box. A seed that did not survive is not looked at.
+///
+/// The row and the figures must agree on whether there is energy at all: a limit with no
+/// count to check, and a count with no limit to check it, are failures here too. The row
+/// check ([`starved_limit_failure`]) refuses both from the file before a run; this does not
+/// rely on it.
+fn check_starved(
+    failures: &mut Vec<String>,
+    target: &DynamicTarget,
+    run_name: &str,
+    figures: &Figures,
+) {
+    let slug = target.slug;
+    for seed in figures.survivors() {
+        let number = seed.seed;
+        match (target.starved, seed.starved) {
+            (Some(bounds), Some(starved)) => {
+                if !inside(bounds, starved as f64) {
+                    failures.push(format!(
+                        "{slug} | {run_name} | seed {number} | starved = {starved} | box {}..{}",
+                        bounds.0, bounds.1
+                    ));
+                }
+            }
+            (Some(_), None) => failures.push(format!(
+                "{slug} | {run_name} | seed {number} | the report has no energy figures | the \
+                 row has a starved limit, which needs a rule set with an [energy] table"
+            )),
+            (None, Some(starved)) => failures.push(format!(
+                "{slug} | {run_name} | seed {number} | starved = {starved} | the row has no \
+                 starved limit, which an entry with an [energy] table needs"
+            )),
+            (None, None) => {}
+        }
+    }
+}
+
 /// The whole box for one run of one entry, on figures.
 fn check_figures(
     failures: &mut Vec<String>,
@@ -539,6 +687,7 @@ fn check_figures(
 ) {
     check_survival(failures, target, run_name, figures);
     check_swings(failures, target, run_name, figures);
+    check_starved(failures, target, run_name, figures);
 }
 
 /// The whole box for one run of one entry: the only place it is applied to a report. The
@@ -570,8 +719,19 @@ fn check_report(
     }
 }
 
-/// The control of section 8 of the design: a rule set without conversions shows no swing at
-/// all. Appends one line per colour of a seed whose amplitude is not exactly 0.
+/// `rules` with everything that changes a colour taken out: the conversions and the energy
+/// rules. The conversions go first: removing the energy under a rule with a gain is refused
+/// (`GainWithoutEnergy`).
+fn without_dynamics(rules: &RuleSet) -> Result<RuleSet, String> {
+    rules
+        .with_conversions(None)
+        .and_then(|plain| plain.with_energy(None))
+        .map_err(|error| error.to_string())
+}
+
+/// The control of sections 8 and 12.8 of the design: a rule set without conversions and
+/// without energy shows no swing at all. Appends one line per colour of a seed whose
+/// amplitude is not exactly 0.
 fn check_constant(failures: &mut Vec<String>, name: &str, run_name: &str, report: &Report) {
     for run in &report.runs {
         let Some(population) = run.population.as_ref() else {
@@ -587,7 +747,7 @@ fn check_constant(failures: &mut Vec<String>, name: &str, run_name: &str, report
             if figures.amplitude != 0.0 {
                 failures.push(format!(
                     "{name} | {run_name} | seed {} | amplitude of colour {colour} = {} | \
-                     exactly 0 without conversions",
+                     exactly 0 without conversions and energy",
                     run.seed, figures.amplitude
                 ));
             }
@@ -658,7 +818,7 @@ fn quick_shape(shape: &RunShape) -> RunShape {
 
 /// What the quick check reads from the report of a quick run, as failure lines. `participating`
 /// is the rule set's `participating_colours()`: the colours a conversion rule names as `from`
-/// or `to`.
+/// or `to`, and the colours that starve into another one with the colours they become.
 ///
 /// - the counts of each record sum to the particle count of `shape`;
 /// - in every seed some colour's count changes;
@@ -695,14 +855,15 @@ fn quick_report_failures(
         if !population.counts.iter().any(changes) {
             failures.push(format!(
                 "{slug} | quick | seed {seed} | no colour's count changed in {QUICK_STEPS} \
-                 steps | a dynamic entry converts"
+                 steps | a dynamic entry changes colours"
             ));
         }
         for (colour, series) in population.counts.iter().enumerate() {
             if !participating.contains(&colour) && changes(series) {
                 failures.push(format!(
                     "{slug} | quick | seed {seed} | the count of colour {colour} changed | no \
-                     conversion rule names it as `from` or `to`"
+                     conversion rule names it as `from` or `to`, and no colour starves into \
+                     or out of it"
                 ));
             }
         }
@@ -713,12 +874,13 @@ fn quick_report_failures(
 /// The quick check of one entry: only what holds at any size. The box is not looked at; a
 /// run this small and short says nothing about survival or cycles.
 ///
-/// - the file loads, is named after its file and has conversions;
+/// - the file loads, is named after its file and has conversions or energy;
 /// - in every seed the counts of each record sum to the particle count;
-/// - in every seed some colour's count changes (a conversion took place), and no colour
-///   outside the conversions changes;
+/// - in every seed some colour's count changes (a conversion or a starvation took place), and
+///   no colour outside the conversions and the starvations changes;
 /// - a second run gives the same report;
-/// - the same rules with the conversions removed show an amplitude of exactly 0.
+/// - the same rules with the conversions and then the energy removed ([`without_dynamics`])
+///   show an amplitude of exactly 0.
 fn quick_failures_of(dir: &Path, target: &DynamicTarget) -> Vec<String> {
     let slug = target.slug;
     let mut failures = Vec::new();
@@ -734,7 +896,8 @@ fn quick_failures_of(dir: &Path, target: &DynamicTarget) -> Vec<String> {
     }
     if !is_dynamic(&file) {
         failures.push(format!(
-            "{slug} | quick | no [conversion] table | a row in DYNAMIC is a dynamic entry"
+            "{slug} | quick | no [conversion] or [energy] table | a row in DYNAMIC is a \
+             dynamic entry"
         ));
         return failures;
     }
@@ -761,15 +924,15 @@ fn quick_failures_of(dir: &Path, target: &DynamicTarget) -> Vec<String> {
         )),
         Err(error) => failures.push(format!("{slug} | quick | the second run failed | {error}")),
     }
-    match file
-        .rules
-        .with_conversions(None)
-        .map_err(|error| error.to_string())
-        .and_then(|plain| run_shape(&plain, &shape, seeds))
-    {
-        Ok(plain) => check_constant(&mut failures, slug, "quick, conversions removed", &plain),
+    match without_dynamics(&file.rules).and_then(|plain| run_shape(&plain, &shape, seeds)) {
+        Ok(plain) => check_constant(
+            &mut failures,
+            slug,
+            "quick, conversions and energy removed",
+            &plain,
+        ),
         Err(error) => failures.push(format!(
-            "{slug} | quick, conversions removed | the run failed | {error}"
+            "{slug} | quick, conversions and energy removed | the run failed | {error}"
         )),
     }
     failures
@@ -842,18 +1005,20 @@ impl SeedSet {
 static FULL_SIZE: Mutex<()> = Mutex::new(());
 
 const TABLE_HEADER: &str = "\
-| Entry | Run | particles | survival_fraction | surviving seeds | min_amplitude | min_cycles |
-|---|---|---|---|---|---|---|";
+| Entry | Run | particles | survival_fraction | surviving seeds | min_amplitude | min_cycles | steps | starved |
+|---|---|---|---|---|---|---|---|---|";
 
 const SEED_TABLE_HEADER: &str = "\
-| Entry | Run | seed | survived | min_amplitude | min_cycles |
-|---|---|---|---|---|---|";
+| Entry | Run | seed | survived | min_amplitude | min_cycles | starved |
+|---|---|---|---|---|---|---|";
 
 /// One Markdown row of an entry's figures: the survival fraction, then the lowest and highest
-/// of each minimum over the surviving seeds (a dash when none survived).
+/// of each minimum over the surviving seeds (a dash when none survived), the row's steps, and
+/// the lowest and highest count of starvations over the surviving seeds (a dash when none
+/// survived or the run has no energy figures).
 fn table_row(target: &DynamicTarget, run_name: &str, figures: &Figures) -> String {
-    let range = |value: fn(&SeedFigures) -> f64, digits: usize| {
-        let values: Vec<f64> = figures.survivors().map(value).collect();
+    let range = |value: fn(&SeedFigures) -> Option<f64>, digits: usize| {
+        let values: Vec<f64> = figures.survivors().filter_map(value).collect();
         if values.is_empty() {
             return "-".to_owned();
         }
@@ -862,14 +1027,16 @@ fn table_row(target: &DynamicTarget, run_name: &str, figures: &Figures) -> Strin
         format!("{low:.digits$} to {high:.digits$}")
     };
     format!(
-        "| `{}` | {run_name} | {} | {:.3} | {} of {} | {} | {} |",
+        "| `{}` | {run_name} | {} | {:.3} | {} of {} | {} | {} | {} | {} |",
         target.slug,
         target.shape.particles,
         figures.survival_fraction,
         figures.survivors().count(),
         figures.seeds.len(),
-        range(|seed| seed.min_amplitude, 3),
-        range(|seed| seed.min_cycles, 0),
+        range(|seed| Some(seed.min_amplitude), 3),
+        range(|seed| Some(seed.min_cycles), 0),
+        target.shape.steps,
+        range(|seed| seed.starved.map(|starved| starved as f64), 0),
     )
 }
 
@@ -879,12 +1046,14 @@ fn seed_rows(target: &DynamicTarget, run_name: &str, figures: &Figures) -> Strin
     for seed in &figures.seeds {
         write!(
             rows,
-            "\n| `{}` | {run_name} | {} | {} | {:.3} | {} |",
+            "\n| `{}` | {run_name} | {} | {} | {:.3} | {} | {} |",
             target.slug,
             seed.seed,
             if seed.survived { "yes" } else { "no" },
             seed.min_amplitude,
-            seed.min_cycles
+            seed.min_cycles,
+            seed.starved
+                .map_or_else(|| "-".to_owned(), |starved| starved.to_string())
         )
         .expect("writing to a String");
     }
@@ -919,8 +1088,14 @@ fn run_table(dir: &Path, table: &[DynamicTarget], seeds: SeedSet) -> (String, Ve
         };
         if !is_dynamic(&file) {
             failures.push(format!(
-                "{slug} | {run_name} | no [conversion] table | a row in DYNAMIC is a dynamic \
-                 entry"
+                "{slug} | {run_name} | no [conversion] or [energy] table | a row in DYNAMIC is \
+                 a dynamic entry"
+            ));
+            continue;
+        }
+        if let Some(failure) = starved_limit_failure(target, &file) {
+            failures.push(format!(
+                "{slug} | {run_name} | the row is not valid | {failure}"
             ));
             continue;
         }
@@ -970,13 +1145,13 @@ fn run_library(title: &str, dir: &Path, table: &[DynamicTarget], seeds: SeedSet)
 }
 
 #[test]
-#[ignore = "full size: steps every dynamic entry for 6,000 steps on its 20 tuning seeds; with no dynamic entry it runs nothing and passes"]
+#[ignore = "full size: steps every dynamic entry for its row's steps (6,000 unless the row says otherwise) on its 20 tuning seeds; with no dynamic entry it runs nothing and passes"]
 fn dynamic_entries_stay_in_their_boxes_on_the_tuning_seeds_or_there_are_none() {
     run_dynamic_library("Dynamic entries, tuning seeds", SeedSet::Tuning);
 }
 
 #[test]
-#[ignore = "full size: steps every dynamic entry for 6,000 steps on its 20 held-out seeds; with no dynamic entry it runs nothing and passes"]
+#[ignore = "full size: steps every dynamic entry for its row's steps (6,000 unless the row says otherwise) on its 20 held-out seeds; with no dynamic entry it runs nothing and passes"]
 fn dynamic_entries_stay_in_their_boxes_on_held_out_seeds_or_there_are_none() {
     run_dynamic_library("Dynamic entries, held-out seeds", SeedSet::HeldOut);
 }
@@ -984,13 +1159,14 @@ fn dynamic_entries_stay_in_their_boxes_on_held_out_seeds_or_there_are_none() {
 /// The control of section 8 of the design, at full size: under the dynamic run settings
 /// ([`STANDARD_SHAPE`], the 20 [`TUNING_SEEDS`]) every static rule file of `rules/`, the
 /// sample included, has an amplitude of exactly 0 for every colour, and so does every dynamic
-/// entry with its conversions removed, under its own row's settings.
+/// entry with its conversions and its energy removed ([`without_dynamics`]), under its own
+/// row's settings.
 ///
 /// The same property is asserted at a small size by every `cargo test`: for the nine static
 /// entries and the sample by
 /// `a_static_entry_reports_amplitude_and_cycles_of_exactly_zero_and_full_survival` in
 /// `tests/population.rs` (200 particles, 60 steps), and for a dynamic entry without its
-/// conversions by the quick check here. This test adds only the size the design names.
+/// conversions and energy by the quick check here. This test adds only the size the design names.
 #[test]
 #[ignore = "full size: steps every static rule file for 6,000 steps on 20 seeds; several minutes on 8 cores"]
 fn static_rule_sets_have_zero_amplitude_under_the_dynamic_run_settings() {
@@ -1012,10 +1188,12 @@ fn static_rule_sets_have_zero_amplitude_under_the_dynamic_run_settings() {
             let Some(target) = table.iter().find(|target| target.slug == stem) else {
                 continue;
             };
-            let plain = match file.rules.with_conversions(None) {
+            let plain = match without_dynamics(&file.rules) {
                 Ok(plain) => plain,
                 Err(error) => {
-                    failures.push(format!("{stem} | control | conversions removed | {error}"));
+                    failures.push(format!(
+                        "{stem} | control | conversions and energy removed | {error}"
+                    ));
                     continue;
                 }
             };
@@ -1023,7 +1201,7 @@ fn static_rule_sets_have_zero_amplitude_under_the_dynamic_run_settings() {
                 plain,
                 target.shape,
                 SeedSet::Tuning.of(target),
-                "control, conversions removed",
+                "control, conversions and energy removed",
             )
         } else {
             (
@@ -1042,7 +1220,7 @@ fn static_rule_sets_have_zero_amplitude_under_the_dynamic_run_settings() {
             Err(error) => failures.push(format!("{stem} | {run_name} | the run failed | {error}")),
         }
     }
-    println!("\nStatic control: {checked} rule sets without conversions were run\n");
+    println!("\nStatic control: {checked} rule sets without conversions and energy were run\n");
     assert!(checked > 0, "no rule file was run");
     fail_if_any(
         "static control (entry | run | seed | value | bound)",
@@ -1071,6 +1249,7 @@ fn alive(seed: u64) -> SeedFigures {
         survived: true,
         min_amplitude: 0.3,
         min_cycles: 8.0,
+        starved: None,
     }
 }
 
@@ -1082,6 +1261,7 @@ fn dead(seed: u64) -> SeedFigures {
         survived: false,
         min_amplitude: 0.0,
         min_cycles: 0.0,
+        starved: None,
     }
 }
 
@@ -1337,8 +1517,9 @@ fn the_table_check_names_each_file_or_row_that_is_out_of_place() {
     assert_eq!(
         table_failures(&library, &["cycle", "frost"]),
         [
-            "frost: a row in DYNAMIC, but frost.toml has no [conversion] table: it is a static \
-          entry, and its row belongs in TARGETS in crates/runner/tests/rule_library.rs"
+            "frost: a row in DYNAMIC, but frost.toml has neither a [conversion] nor an [energy] \
+             table: it is a static entry, and its row belongs in TARGETS in \
+             crates/runner/tests/rule_library.rs"
         ]
     );
     // A row listed twice.
@@ -1540,6 +1721,7 @@ fn proof_rules() -> RuleSet {
         from,
         to: by,
         probability: 0.2,
+        gain: 0.0,
     };
     let cycle = ConversionSet::new(20.0, vec![rule(0, 1), rule(1, 2), rule(2, 0)]).unwrap();
     RuleSet::new(
@@ -1637,8 +1819,9 @@ fn a_library_with_a_dynamic_entry_passes_with_its_row_and_fails_without_it() {
     assert_eq!(
         directory_failures(&dir.0, &[proof_row("proof"), proof_row("plain")]),
         [
-            "plain: a row in DYNAMIC, but plain.toml has no [conversion] table: it is a static \
-          entry, and its row belongs in TARGETS in crates/runner/tests/rule_library.rs"
+            "plain: a row in DYNAMIC, but plain.toml has neither a [conversion] nor an [energy] \
+             table: it is a static entry, and its row belongs in TARGETS in \
+             crates/runner/tests/rule_library.rs"
         ]
     );
     assert_eq!(
@@ -1682,7 +1865,7 @@ fn the_quick_check_passes_a_dynamic_entry_and_fails_a_static_or_missing_one() {
 
     assert_eq!(
         quick_failures(&dir.0, &[proof_row("plain")]),
-        ["plain | quick | no [conversion] table | a row in DYNAMIC is a dynamic entry"]
+        ["plain | quick | no [conversion] or [energy] table | a row in DYNAMIC is a dynamic entry"]
     );
     let missing = quick_failures(&dir.0, &[proof_row("absent")]);
     assert_eq!(missing.len(), 1, "{missing:?}");
@@ -1854,7 +2037,7 @@ fn the_control_passes_rules_without_conversions_and_names_each_colour_that_swing
                 .map(move |(colour, figures)| {
                     format!(
                         "proof | control | seed {} | amplitude of colour {colour} = {} | \
-                         exactly 0 without conversions",
+                         exactly 0 without conversions and energy",
                         run.seed, figures.amplitude
                     )
                 })
@@ -2000,6 +2183,7 @@ fn the_quick_check_fails_an_entry_whose_conversions_never_happen() {
         from,
         to: by,
         probability: 0.0,
+        gain: 0.0,
     };
     let never = ConversionSet::new(20.0, vec![rule(0, 1), rule(1, 2), rule(2, 0)]).unwrap();
     let inert = RuleFile {
@@ -2013,9 +2197,9 @@ fn the_quick_check_fails_an_entry_whose_conversions_never_happen() {
 
     let expected = [
         "inert | quick | seed 1 | no colour's count changed in 300 steps | a dynamic entry \
-         converts",
+         changes colours",
         "inert | quick | seed 2 | no colour's count changed in 300 steps | a dynamic entry \
-         converts",
+         changes colours",
     ];
     assert_eq!(quick_failures(&dir.0, &[proof_row("inert")]), expected);
 
@@ -2040,6 +2224,7 @@ fn the_quick_check_fails_a_report_in_which_a_colour_outside_the_conversions_chan
         from,
         to: by,
         probability: 0.2,
+        gain: 0.0,
     };
     let cycle = ConversionSet::new(20.0, vec![rule(0, 1), rule(1, 2), rule(2, 0)]).unwrap();
     let rules = RuleSet::new(4, vec![0.0; 16], Params::default())
@@ -2066,7 +2251,7 @@ fn the_quick_check_fails_a_report_in_which_a_colour_outside_the_conversions_chan
         check(&moved),
         [
             "four | quick | seed 1 | the count of colour 3 changed | no conversion rule names it \
-             as `from` or `to`"
+             as `from` or `to`, and no colour starves into or out of it"
         ]
     );
 
@@ -2080,7 +2265,7 @@ fn the_quick_check_fails_a_report_in_which_a_colour_outside_the_conversions_chan
         check(&still),
         [
             "four | quick | seed 1 | no colour's count changed in 300 steps | a dynamic entry \
-             converts"
+             changes colours"
         ]
     );
     let mut lost = report;
@@ -2104,7 +2289,7 @@ fn the_control_fails_an_amplitude_that_is_small_and_not_zero() {
         failures,
         [
             "plain | control | seed 2 | amplitude of colour 2 = 0.005 | exactly 0 without \
-             conversions"
+             conversions and energy"
         ]
     );
 
@@ -2165,4 +2350,694 @@ fn the_full_size_wrapper_fails_a_table_with_an_entry_outside_its_box() {
         ..proof_row("proof")
     };
     run_library("proof, held-out", &dir.0, &[tight], SeedSet::HeldOut);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Energy: the split, the `starved` limit, the control and a row's own run (design 12.7)
+// ---------------------------------------------------------------------------------------------
+//
+// No file of `rules/` has an `[energy]` table yet, so everything energy adds to this suite is
+// proved here on a rule set of its own, as the stage 1 scaffolding was.
+
+/// A rule file of format 3 that is not in `rules/`: the three-colour ring of [`proof_rules`]
+/// with a gain on every rule, and energy that turns each colour into the next one when it
+/// runs out, two seconds (120 steps) after a full start.
+const ENERGY_PROOF: &str = r#"format = 3
+name = "energy-proof"
+description = "A file of the dynamic library's own tests."
+
+matrix = [
+    [0.3, 0.6, -0.4],
+    [-0.4, 0.3, 0.6],
+    [0.6, -0.4, 0.3],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+[conversion]
+radius = 20.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.2, gain = 1.0 },
+    { by = 1, from = 2, to = 1, probability = 0.2, gain = 1.0 },
+    { by = 2, from = 0, to = 2, probability = 0.2, gain = 1.0 },
+]
+
+[energy]
+initial = [2.0, 2.0, 2.0]
+drain = [1.0, 1.0, 1.0]
+starve_to = [1, 2, 0]
+"#;
+
+/// The rule set of [`ENERGY_PROOF`]: conversions with gains, and energy.
+fn energy_proof_rules() -> RuleSet {
+    gameofme_rules::parse(ENERGY_PROOF)
+        .expect("the energy proof file loads")
+        .rules
+}
+
+/// The energy of [`ENERGY_PROOF`] without its conversions: dynamic by the `[energy]` table
+/// alone.
+fn timer_rules() -> RuleSet {
+    energy_proof_rules().with_conversions(None).unwrap()
+}
+
+/// A rule file of the energy tests, named `name`.
+fn energy_file(name: &str, rules: RuleSet) -> RuleFile {
+    RuleFile {
+        name: name.to_owned(),
+        description: "A file of the dynamic library's own tests.".to_owned(),
+        rules,
+    }
+}
+
+/// [`proof_row`] with a `starved` limit that asks only that something starved.
+fn energy_row(slug: &'static str) -> DynamicTarget {
+    DynamicTarget {
+        starved: Some(at_least(1.0)),
+        ..proof_row(slug)
+    }
+}
+
+/// The row the header tells a rule-designer to write for an entry with energy, as a constant:
+/// it is valid in a `const` table such as [`DYNAMIC`].
+const STARTING_ENERGY_ROW: DynamicTarget = DynamicTarget {
+    shape: RunShape {
+        steps: 12_000,
+        ..STANDARD_SHAPE
+    },
+    starved: Some(at_least(10_000.0)),
+    ..entry("chain", at_least(0.8), at_least(0.2), at_least(8.0))
+};
+
+#[test]
+fn a_rule_file_with_energy_is_dynamic_with_or_without_conversions() {
+    let both = energy_file("both", energy_proof_rules());
+    let timers = energy_file("timers", timer_rules());
+    let converting = file_named("converting", true);
+    let plain = file_named("plain", false);
+    assert!(both.rules.conversions().is_some() && both.rules.energy().is_some());
+    assert!(timers.rules.conversions().is_none() && timers.rules.energy().is_some());
+
+    assert!(is_dynamic(&both) && is_dynamic(&timers) && is_dynamic(&converting));
+    assert!(!is_dynamic(&plain));
+    assert_eq!(
+        [&both, &timers, &converting, &plain].map(dynamic_tables),
+        [
+            "it has a [conversion] and an [energy] table",
+            "it has an [energy] table",
+            "it has a [conversion] table",
+            "it has neither a [conversion] nor an [energy] table",
+        ]
+    );
+
+    // On disk they are format 3 files with the table, and load as dynamic entries.
+    let dir = Scratch::new("energy-split");
+    for file in [&both, &timers, &plain] {
+        dir.add_file(file);
+    }
+    let text = |name: &str| fs::read_to_string(dir.0.join(format!("{name}.toml"))).unwrap();
+    for name in ["both", "timers"] {
+        assert!(
+            text(name).contains("\nformat = 3\n") && text(name).contains("\n[energy]\n"),
+            "{}",
+            text(name)
+        );
+    }
+    assert!(text("both").contains("\n[conversion]\n") && text("both").contains("gain = 1.0"));
+    assert!(!text("timers").contains("[conversion]"));
+    let kinds: Vec<(String, bool)> = library_entries(&dir.0)
+        .into_iter()
+        .map(|(stem, loaded)| (stem, is_dynamic(&loaded.unwrap())))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("both".to_owned(), true),
+            ("plain".to_owned(), false),
+            ("timers".to_owned(), true)
+        ]
+    );
+
+    // An energy file without a row fails the directory check, named with its tables.
+    assert_eq!(
+        library_failures(&library_entries(&dir.0), &[]),
+        [
+            "both.toml: a dynamic rule file (it has a [conversion] and an [energy] table) with \
+             no row in DYNAMIC in crates/runner/tests/dynamic_library.rs",
+            "timers.toml: a dynamic rule file (it has an [energy] table) with no row in DYNAMIC \
+             in crates/runner/tests/dynamic_library.rs",
+        ]
+    );
+    // With their rows, each with a `starved` limit, there is nothing to report.
+    assert_eq!(
+        library_failures(
+            &library_entries(&dir.0),
+            &[energy_row("both"), energy_row("timers")]
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_row_check_refuses_energy_without_a_starved_limit_and_a_starved_limit_without_energy() {
+    let dir = Scratch::new("energy-rows");
+    dir.add_file(&energy_file("both", energy_proof_rules()));
+    dir.add_file(&energy_file("timers", timer_rules()));
+    dir.add("converting", true);
+    dir.add("plain", false);
+    let entries = library_entries(&dir.0);
+    let no_limit = |slug: &str| {
+        format!(
+            "{slug}: {slug}.toml has an [energy] table, but the row has no `starved` limit: \
+             give the row `starved: Some(..)` (design section 12.7 starts at \
+             `Some(at_least(10_000.0))`)"
+        )
+    };
+    let no_energy = "converting: the row has a `starved` limit, but converting.toml has no \
+                     [energy] table: nothing can starve, so the row's `starved` must be None";
+
+    // The table as it should be: a limit for the two energy files and none for the other.
+    let good = [
+        energy_row("both"),
+        energy_row("timers"),
+        proof_row("converting"),
+    ];
+    assert_eq!(library_failures(&entries, &good), Vec::<String>::new());
+
+    // An energy file whose row has no `starved` limit, with and without conversions.
+    assert_eq!(proof_row("both").starved, None);
+    assert_eq!(
+        library_failures(
+            &entries,
+            &[
+                proof_row("both"),
+                proof_row("timers"),
+                proof_row("converting")
+            ]
+        ),
+        [no_limit("both"), no_limit("timers")]
+    );
+    // A `starved` limit on an entry without energy.
+    assert_eq!(
+        library_failures(
+            &entries,
+            &[
+                energy_row("both"),
+                energy_row("timers"),
+                energy_row("converting")
+            ]
+        ),
+        [no_energy]
+    );
+    // A row for a static file is reported once, as a row in the wrong table, whatever its
+    // `starved` says.
+    for row in [proof_row("plain"), energy_row("plain")] {
+        let failures = library_failures(&entries, &[good.to_vec(), vec![row]].concat());
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].starts_with("plain: a row in DYNAMIC, but plain.toml has neither"));
+    }
+
+    // The function itself, on files.
+    let both = energy_file("both", energy_proof_rules());
+    let converting = file_named("converting", true);
+    assert_eq!(starved_limit_failure(&energy_row("both"), &both), None);
+    assert_eq!(
+        starved_limit_failure(&proof_row("both"), &both),
+        Some(no_limit("both"))
+    );
+    assert_eq!(
+        starved_limit_failure(&proof_row("converting"), &converting),
+        None
+    );
+    assert_eq!(
+        starved_limit_failure(&energy_row("converting"), &converting),
+        Some(no_energy.to_owned())
+    );
+
+    // A full-size run refuses such a row before anything runs.
+    let (tables, failures) = run_table(&dir.0, &[proof_row("timers")], SeedSet::HeldOut);
+    assert_eq!(
+        failures,
+        [format!(
+            "timers | held-out | the row is not valid | {}",
+            no_limit("timers")
+        )]
+    );
+    assert!(!tables.contains("`timers`"), "{tables}");
+    let (tables, failures) = run_table(&dir.0, &[energy_row("converting")], SeedSet::Tuning);
+    assert_eq!(
+        failures,
+        [format!(
+            "converting | tuning | the row is not valid | {no_energy}"
+        )]
+    );
+    assert!(!tables.contains("`converting`"), "{tables}");
+}
+
+#[test]
+fn the_row_check_refuses_starved_bounds_that_are_not_a_range_or_accept_every_count() {
+    let check = |starved: Option<(f64, f64)>| {
+        let mut failures = Vec::new();
+        row_failures(
+            &mut failures,
+            &DynamicTarget {
+                starved,
+                ..entry("e", at_least(0.6), at_least(0.15), at_least(3.0))
+            },
+        );
+        failures
+    };
+    let none = Vec::<String>::new();
+    // Without a file the row check does not ask whether there should be a limit.
+    assert_eq!(check(None), none);
+    assert_eq!(check(Some(at_least(10_000.0))), none);
+    assert_eq!(check(Some((100.0, 500.0))), none);
+    assert_eq!(check(Some((7.0, 7.0))), none);
+    // "Nothing starves" and "at most so many" are limits too.
+    assert_eq!(check(Some((0.0, 0.0))), none);
+    assert_eq!(check(Some((0.0, 500.0))), none);
+
+    assert_eq!(
+        check(Some((500.0, 100.0))),
+        ["e: starved bounds 500..100 are not a range"]
+    );
+    assert_eq!(
+        check(Some((-1.0, 100.0))),
+        ["e: starved bounds -1..100 are not a range"]
+    );
+    assert_eq!(
+        check(Some((f64::NAN, 100.0))),
+        ["e: starved bounds NaN..100 are not a range"]
+    );
+    assert_eq!(
+        check(Some((10.0, f64::NAN))),
+        ["e: starved bounds 10..NaN are not a range"]
+    );
+    assert_eq!(
+        check(Some((f64::INFINITY, f64::INFINITY))),
+        ["e: starved bounds inf..inf are not a range"]
+    );
+    assert_eq!(
+        check(Some(at_least(0.0))),
+        [
+            "e: starved has no bound on either side: the limit would accept any count, a run in \
+             which nothing starves included"
+        ]
+    );
+}
+
+#[test]
+fn the_starved_limit_applies_to_each_surviving_seed_and_is_inclusive() {
+    let none = Vec::<String>::new();
+    // The box of `boxed` and 100 to 500 starvations. Seven of ten seeds are alive, so the
+    // survival limit holds throughout, each with 300 starvations; seed 103 is the one varied.
+    let row = DynamicTarget {
+        starved: Some((100.0, 500.0)),
+        ..boxed()
+    };
+    let with = |starved: Option<u64>| {
+        let mut figures = ten_seeds(7);
+        for seed in &mut figures.seeds[..7] {
+            seed.starved = Some(300);
+        }
+        figures.seeds[2].starved = starved;
+        figures
+    };
+    let check = |target: &DynamicTarget, figures: &Figures| {
+        let mut failures = Vec::new();
+        check_figures(&mut failures, target, "held-out", figures);
+        failures
+    };
+
+    // On each bound and between.
+    assert_eq!(check(&row, &with(Some(100))), none);
+    assert_eq!(check(&row, &with(Some(500))), none);
+    assert_eq!(check(&row, &with(Some(300))), none);
+    // Just outside, one bound at a time.
+    assert_eq!(
+        check(&row, &with(Some(99))),
+        ["boxed | held-out | seed 103 | starved = 99 | box 100..500"]
+    );
+    assert_eq!(
+        check(&row, &with(Some(501))),
+        ["boxed | held-out | seed 103 | starved = 501 | box 100..500"]
+    );
+    assert_eq!(
+        check(&row, &with(Some(0))),
+        ["boxed | held-out | seed 103 | starved = 0 | box 100..500"]
+    );
+    // An open upper side takes any count, and the lower one still holds.
+    let open = DynamicTarget {
+        starved: Some(at_least(100.0)),
+        ..boxed()
+    };
+    assert_eq!(check(&open, &with(Some(u64::MAX))), none);
+    assert_eq!(
+        check(&open, &with(Some(99))),
+        ["boxed | held-out | seed 103 | starved = 99 | box 100..inf"]
+    );
+
+    // Every surviving seed is checked, not only the worst or the first.
+    let mut two = with(Some(300));
+    two.seeds[0].starved = Some(50);
+    two.seeds[6].starved = Some(900);
+    assert_eq!(
+        check(&row, &two),
+        [
+            "boxed | held-out | seed 101 | starved = 50 | box 100..500",
+            "boxed | held-out | seed 107 | starved = 900 | box 100..500",
+        ]
+    );
+
+    // A seed that did not survive is not checked, whatever it counts.
+    let mut dead_outside = with(Some(300));
+    dead_outside.seeds[8].starved = Some(0);
+    dead_outside.seeds[9].starved = None;
+    assert!(!dead_outside.seeds[8].survived && !dead_outside.seeds[9].survived);
+    assert_eq!(check(&row, &dead_outside), none);
+
+    // A limit and a surviving seed without energy figures: there is nothing to check it on.
+    assert_eq!(
+        check(&row, &with(None)),
+        [
+            "boxed | held-out | seed 103 | the report has no energy figures | the row has a \
+             starved limit, which needs a rule set with an [energy] table"
+        ]
+    );
+    // Energy figures and no limit: one line per surviving seed.
+    let unlimited = check(&boxed(), &with(Some(300)));
+    assert_eq!(unlimited.len(), 7, "{unlimited:?}");
+    assert_eq!(
+        unlimited[2],
+        "boxed | held-out | seed 103 | starved = 300 | the row has no starved limit, which an \
+         entry with an [energy] table needs"
+    );
+    // No limit and no energy figures: the box of an entry without energy, as before.
+    assert_eq!(check(&boxed(), &ten_seeds(7)), none);
+}
+
+/// A longer run than [`PROOF_SHAPE`], for the rows that carry their own shape.
+const LONG_PROOF_SHAPE: RunShape = RunShape {
+    steps: 700,
+    ..PROOF_SHAPE
+};
+
+/// The starvations of each seed of a run of the energy proof in `shape`, read from the
+/// runner's report and not through [`Figures`].
+fn starved_counts(shape: &RunShape, seeds: Vec<u64>) -> Vec<u64> {
+    let report = run_shape(&energy_proof_rules(), shape, seeds).unwrap();
+    report
+        .runs
+        .iter()
+        .map(|run| {
+            let population = run.population.as_ref().expect("the population");
+            population.energy.as_ref().expect("energy figures").starved
+        })
+        .collect()
+}
+
+#[test]
+fn a_full_run_of_an_energy_entry_checks_starved_on_each_seed_in_the_rows_own_run() {
+    let dir = Scratch::new("energy-full");
+    dir.add_file(&energy_file("both", energy_proof_rules()));
+    dir.add("converting", true);
+
+    // What the runner counts, per seed, in the proof's run and in the longer one.
+    let short = starved_counts(&PROOF_SHAPE, vec![101, 102]);
+    let long = starved_counts(&LONG_PROOF_SHAPE, vec![101, 102]);
+    assert!(short.iter().all(|&count| count > 0), "{short:?}");
+    // More steps after the burn-in, more starvations: the two runs cannot be confused.
+    assert!(
+        long.iter().min().unwrap() > short.iter().max().unwrap(),
+        "short {short:?}, long {long:?}"
+    );
+
+    // The figures carry the count of an energy run, and none for a run without energy.
+    let report = run_shape(&energy_proof_rules(), &PROOF_SHAPE, vec![101, 102]).unwrap();
+    let figures = Figures::of(&report).expect("the run records the population");
+    assert_eq!(figures.survival_fraction, 1.0, "{figures:?}");
+    assert_eq!(
+        figures
+            .seeds
+            .iter()
+            .map(|seed| seed.starved)
+            .collect::<Vec<_>>(),
+        [Some(short[0]), Some(short[1])]
+    );
+    let plain = run_shape(&proof_rules(), &PROOF_SHAPE, vec![101, 102]).unwrap();
+    assert!(
+        Figures::of(&plain)
+            .unwrap()
+            .seeds
+            .iter()
+            .all(|seed| seed.starved.is_none())
+    );
+
+    // A box that holds exactly the two counts passes, and the tables show them.
+    let low = *short.iter().min().unwrap() as f64;
+    let high = *short.iter().max().unwrap() as f64;
+    let exact = DynamicTarget {
+        starved: Some((low, high)),
+        ..proof_row("both")
+    };
+    let (tables, failures) = run_table(&dir.0, std::slice::from_ref(&exact), SeedSet::HeldOut);
+    assert_eq!(failures, Vec::<String>::new());
+    assert!(tables.starts_with(TABLE_HEADER), "{tables}");
+    assert!(
+        tables.contains(&format!("| 400 | {low} to {high} |")),
+        "{tables}"
+    );
+    for (seed, count) in [101, 102].iter().zip(&short) {
+        assert!(
+            tables.contains(&format!("| `both` | held-out | {seed} | yes | "))
+                && tables.contains(&format!(" | {count} |")),
+            "{tables}"
+        );
+    }
+
+    // One above the lowest count, and one below the highest: the seed outside is named with
+    // its count and the limit. (With equal counts both seeds are outside both boxes.)
+    let line = |seed: u64, count: u64, low: f64, high: f64| {
+        format!("both | held-out | seed {seed} | starved = {count} | box {low}..{high}")
+    };
+    let outside = |low: f64, high: f64| -> Vec<String> {
+        [101, 102]
+            .into_iter()
+            .zip(&short)
+            .filter(|&(_, &count)| !inside((low, high), count as f64))
+            .map(|(seed, &count)| line(seed, count, low, high))
+            .collect()
+    };
+    for (low, high) in [(low + 1.0, f64::INFINITY), (0.0, high - 1.0)] {
+        let tight = DynamicTarget {
+            starved: Some((low, high)),
+            ..proof_row("both")
+        };
+        let (_, failures) = run_table(&dir.0, &[tight], SeedSet::HeldOut);
+        assert!(!failures.is_empty());
+        assert_eq!(failures, outside(low, high));
+    }
+
+    // The row's own run: the same box on the longer shape fails on every seed with the
+    // longer run's counts, and the box of the longer run passes there and only there.
+    let long_row = |starved: (f64, f64)| DynamicTarget {
+        shape: LONG_PROOF_SHAPE,
+        starved: Some(starved),
+        ..proof_row("both")
+    };
+    let (tables, failures) = run_table(&dir.0, &[long_row((low, high))], SeedSet::HeldOut);
+    assert_eq!(
+        failures,
+        [line(101, long[0], low, high), line(102, long[1], low, high)]
+    );
+    assert!(tables.contains("| 700 | "), "{tables}");
+    let long_box = (
+        *long.iter().min().unwrap() as f64,
+        *long.iter().max().unwrap() as f64,
+    );
+    let (_, failures) = run_table(&dir.0, &[long_row(long_box)], SeedSet::HeldOut);
+    assert_eq!(failures, Vec::<String>::new());
+    let (_, failures) = run_table(
+        &dir.0,
+        &[DynamicTarget {
+            starved: Some(long_box),
+            ..proof_row("both")
+        }],
+        SeedSet::HeldOut,
+    );
+    assert_eq!(failures.len(), 2, "{failures:?}");
+
+    // An entry without energy shows a dash for the count, and its row has no limit.
+    let (tables, failures) = run_table(&dir.0, &[proof_row("converting")], SeedSet::HeldOut);
+    assert_eq!(failures, Vec::<String>::new());
+    assert!(tables.contains("| 400 | - |"), "{tables}");
+    assert!(
+        tables.contains("| `converting` | held-out | 101 | yes | ")
+            && tables.lines().last().unwrap().ends_with(" | - |"),
+        "{tables}"
+    );
+}
+
+#[test]
+fn a_report_checked_against_a_row_that_disagrees_about_energy_fails_on_every_seed() {
+    // `check_report` does not rely on the row check: an energy run offered to a row without
+    // a limit, and a run without energy offered to a row with one, both fail.
+    let energy = run_shape(&energy_proof_rules(), &PROOF_SHAPE, vec![1, 2]).unwrap();
+    let mut failures = Vec::new();
+    check_report(&mut failures, &energy_row("both"), SeedSet::Tuning, &energy);
+    assert_eq!(failures, Vec::<String>::new());
+
+    let mut failures = Vec::new();
+    check_report(&mut failures, &proof_row("both"), SeedSet::Tuning, &energy);
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert!(failures[0].starts_with("both | tuning | seed 1 | starved = "));
+    assert!(
+        failures[1].ends_with(
+            "| the row has no starved limit, which an entry with an [energy] table needs"
+        )
+    );
+
+    let mut failures = Vec::new();
+    check_report(
+        &mut failures,
+        &energy_row("proof"),
+        SeedSet::Tuning,
+        &proof_report(),
+    );
+    assert_eq!(
+        failures,
+        [1, 2].map(|seed| format!(
+            "proof | tuning | seed {seed} | the report has no energy figures | the row has a \
+             starved limit, which needs a rule set with an [energy] table"
+        ))
+    );
+
+    // The count is read from the report: one changed by hand is the one that is checked.
+    let mut changed = energy;
+    changed.runs[1]
+        .population
+        .as_mut()
+        .unwrap()
+        .energy
+        .as_mut()
+        .unwrap()
+        .starved = 0;
+    let mut failures = Vec::new();
+    check_report(
+        &mut failures,
+        &energy_row("both"),
+        SeedSet::Tuning,
+        &changed,
+    );
+    assert_eq!(
+        failures,
+        ["both | tuning | seed 2 | starved = 0 | box 1..inf"]
+    );
+}
+
+#[test]
+fn the_control_removes_the_conversions_and_then_the_energy() {
+    let seeds = vec![1, 2];
+    let swings = |rules: &RuleSet| {
+        let report = run_shape(rules, &quick_shape(&PROOF_SHAPE), seeds.clone()).unwrap();
+        let mut failures = Vec::new();
+        check_constant(&mut failures, "control", "control", &report);
+        failures.len()
+    };
+
+    // With both parts gone the rule set is static, and nothing swings.
+    let both = energy_proof_rules();
+    let plain = without_dynamics(&both).unwrap();
+    assert!(plain.conversions().is_none() && plain.energy().is_none());
+    assert_eq!(plain.matrix(), both.matrix());
+    assert_eq!(swings(&plain), 0);
+    // A rule set with only one of the parts, or neither, comes out the same way.
+    for rules in [timer_rules(), proof_rules(), plain.clone()] {
+        assert_eq!(without_dynamics(&rules).unwrap(), plain);
+    }
+
+    // The conversions alone are not enough: what is left still starves, and every colour of
+    // both seeds swings. That is the control stage 1 had.
+    let energy_left = both.with_conversions(None).unwrap();
+    assert_eq!(swings(&energy_left), 6);
+    // The other order is refused by the core while a rule has a gain, which is why the
+    // conversions go first.
+    let refused = both.with_energy(None).unwrap_err().to_string();
+    assert!(refused.contains("gain"), "{refused}");
+
+    // The quick check passes an energy entry of either kind, its control included, and does
+    // not look at the box: a `starved` limit no run meets does not fail it.
+    let dir = Scratch::new("energy-quick");
+    dir.add_file(&energy_file("both", both));
+    dir.add_file(&energy_file("timers", timer_rules()));
+    let unmet = DynamicTarget {
+        starved: Some(at_least(1e12)),
+        ..proof_row("timers")
+    };
+    assert_eq!(quick_check(&dir.0, &[energy_row("both"), unmet]), Ok(2));
+}
+
+#[test]
+fn a_row_may_carry_its_own_run_and_the_cycle_row_keeps_the_standard_one() {
+    // The row of the header for an entry with energy: 12,000 steps, everything else standard.
+    let row = STARTING_ENERGY_ROW;
+    assert_eq!(row.slug, "chain");
+    assert_eq!(
+        row.shape,
+        RunShape {
+            particles: 1000,
+            world: (1600.0, 900.0),
+            steps: 12_000,
+            burn_in: 1000,
+            population_every: 10,
+        }
+    );
+    assert_eq!(row.starved, Some((10_000.0, f64::INFINITY)));
+    assert_eq!(
+        (row.survival, row.min_amplitude, row.min_cycles),
+        ((0.8, 1.0), at_least(0.2), at_least(8.0))
+    );
+    assert_eq!(row.tuning_seeds, TUNING_SEEDS);
+    assert_eq!(row.held_out_seeds, HELD_OUT_SEEDS);
+    let mut failures = Vec::new();
+    row_failures(&mut failures, &row);
+    assert_eq!(failures, Vec::<String>::new());
+
+    // The runner is given the row's steps, on either seed set; the quick run stays quick.
+    let rules = energy_proof_rules();
+    for seeds in [SeedSet::Tuning, SeedSet::HeldOut] {
+        let settings = settings_for(&rules, &row.shape, seeds.of(&row));
+        assert_eq!((settings.steps, settings.burn_in), (12_000, 1000));
+        assert_eq!(settings.particles, 1000);
+        assert_eq!(settings.seeds.len(), 20);
+        assert_eq!(
+            settings.validate().map_err(|error| error.to_string()),
+            Ok(())
+        );
+    }
+    assert_eq!(quick_shape(&row.shape), quick_shape(&STANDARD_SHAPE));
+
+    // `cycle` is untouched: the standard 6,000 steps, the standard seeds, its three limits,
+    // and no `starved` limit.
+    let cycle = DYNAMIC
+        .iter()
+        .find(|target| target.slug == "cycle")
+        .expect("the cycle row");
+    assert_eq!(
+        *cycle,
+        entry("cycle", at_least(0.9), at_least(0.25), at_least(15.0))
+    );
+    assert_eq!(cycle.shape, STANDARD_SHAPE);
+    assert_eq!(cycle.shape.steps, 6000);
+    assert_eq!(cycle.starved, None);
+    assert_eq!(
+        settings_for(&rules, &cycle.shape, SeedSet::Tuning.of(cycle)).steps,
+        6000
+    );
 }

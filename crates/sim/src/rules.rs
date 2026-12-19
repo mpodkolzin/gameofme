@@ -72,7 +72,8 @@ impl Params {
 
 /// One conversion rule: a particle of colour `by`, in contact with one of colour `from`, turns
 /// it into `to` with this `probability` per step and per pair. `1.0` is certain and `0.0`
-/// never converts.
+/// never converts. `gain` is the energy the converter receives for each conversion; it must
+/// be zero (by its bits) in a rule set without an [`EnergySet`].
 ///
 /// `by` may equal `from` (a colour converts its own kind) and `by` may equal `to` (the usual
 /// "eaten by" rule). `from` must differ from `to`. The fields are public because a rule is
@@ -87,6 +88,12 @@ pub struct Conversion {
     pub to: usize,
     /// The chance per step and per pair in contact, in `[0, 1]`.
     pub probability: f32,
+    /// The energy credited to the converting particle, by the rule of a [`Params`] value
+    /// (finite, not negative, zero or a normal number).
+    ///
+    /// Keep it far below the precision limit of energy described on [`EnergySet`]: gains
+    /// add up without an upper limit, and validation does not bound a gain.
+    pub gain: f32,
 }
 
 /// A contact radius and at least one conversion rule. A `ConversionSet` that exists has
@@ -109,10 +116,12 @@ impl ConversionSet {
     /// 2. an empty list: [`SimError::NoConversions`];
     /// 3. each rule in list order, and for one rule in this order: `from == to`
     ///    ([`SimError::ConversionWithoutEffect`]), a probability outside `[0, 1]` or NaN
-    ///    ([`SimError::InvalidProbability`]), and a `(by, from)` pair that an earlier rule
+    ///    ([`SimError::InvalidProbability`]), a gain that fails the rule of a [`Params`]
+    ///    value ([`SimError::InvalidGain`]), and a `(by, from)` pair that an earlier rule
     ///    already has ([`SimError::DuplicateConversion`]).
     ///
-    /// The colours are not checked against a colour count here; a [`RuleSet`] does that.
+    /// The colours are not checked against a colour count here, and a gain is not checked
+    /// against the presence of an energy table; a [`RuleSet`] does both.
     pub fn new(radius: f32, rules: Vec<Conversion>) -> Result<ConversionSet, SimError> {
         if !is_valid_value(radius) {
             return Err(SimError::InvalidContactRadius {
@@ -134,6 +143,12 @@ impl ConversionSet {
                 return Err(SimError::InvalidProbability {
                     rule: index,
                     value: rule.probability,
+                });
+            }
+            if !is_valid_value(rule.gain) {
+                return Err(SimError::InvalidGain {
+                    rule: index,
+                    value: rule.gain,
                 });
             }
             if let Some(&first) = seen.get(&(rule.by, rule.from)) {
@@ -162,6 +177,8 @@ pub(crate) struct ConversionOutcome {
     pub(crate) to: u8,
     /// The chance per step and per pair, in `[0, 1]`.
     pub(crate) probability: f32,
+    /// The energy the converter receives. The step reads it only under energy rules.
+    pub(crate) gain: f32,
 }
 
 /// The conversion rules of a rule set as a dense table, derived from its conversion set and
@@ -185,6 +202,7 @@ impl ConversionTable {
                 // `to < colours <= 256`, checked by the caller.
                 to: rule.to as u8,
                 probability: rule.probability,
+                gain: rule.gain,
             });
             convertible[rule.from] = true;
         }
@@ -208,8 +226,95 @@ fn is_valid_value(value: f32) -> bool {
     value.is_finite() && value >= 0.0 && (value == 0.0 || value.is_normal())
 }
 
-/// An interaction matrix with its parameters and, optionally, conversion rules. A `RuleSet`
-/// that exists is valid: the fields are private and every constructor validates.
+/// Per-colour energy rules: the energy a particle of each colour starts with, what it loses
+/// per second, and the colour it becomes when it runs out. An `EnergySet` that exists has
+/// passed the checks of [`EnergySet::new`]; the checks that need a colour count are made when
+/// it enters a [`RuleSet`].
+///
+/// A colour with a `drain` of zero never starves. `starve_to` may name the colour itself.
+///
+/// **The precision limit.** A particle's energy is an `f32`. Once it is so large that one
+/// step's drain (`drain * dt`) is below half a unit in the last place of that energy,
+/// subtracting the drain no longer changes it, and the particle never starves. With a `drain`
+/// of 1 and the default timestep of 1/60 that is any energy above 524,288; between 262,144
+/// and 524,288 the energy still falls, but at about twice the stated rate. Initial energies
+/// and the gains of conversions ([`Conversion::gain`]) should stay far below those figures.
+/// Validation does not bound them: [`EnergySet::new`] and [`RuleSet`] accept a value this
+/// large like any other.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnergySet {
+    initial: Vec<f32>,
+    drain: Vec<f32>,
+    starve_to: Vec<usize>,
+}
+
+impl EnergySet {
+    /// Builds an energy set from three arrays with one entry per colour.
+    ///
+    /// The first failure is reported, in this order:
+    ///
+    /// 1. `drain`, then `starve_to`, not having the length of `initial`:
+    ///    [`SimError::InvalidEnergyLength`] with the array's name, its length, and the
+    ///    length of `initial` as `expected`;
+    /// 2. for each colour in order, its `initial` and then its `drain`, by the rule of a
+    ///    [`Params`] value (finite, not negative, zero or a normal number):
+    ///    [`SimError::InvalidEnergyValue`] with `"initial"` or `"drain"`.
+    ///
+    /// The length is not checked against a colour count here, nor are the `starve_to`
+    /// colours; a [`RuleSet`] does that.
+    pub fn new(
+        initial: Vec<f32>,
+        drain: Vec<f32>,
+        starve_to: Vec<usize>,
+    ) -> Result<EnergySet, SimError> {
+        let expected = initial.len();
+        for (field, len) in [("drain", drain.len()), ("starve_to", starve_to.len())] {
+            if len != expected {
+                return Err(SimError::InvalidEnergyLength {
+                    field,
+                    len,
+                    expected,
+                });
+            }
+        }
+        for (colour, (&start, &loss)) in initial.iter().zip(&drain).enumerate() {
+            for (field, value) in [("initial", start), ("drain", loss)] {
+                if !is_valid_value(value) {
+                    return Err(SimError::InvalidEnergyValue {
+                        field,
+                        colour,
+                        value,
+                    });
+                }
+            }
+        }
+        Ok(EnergySet {
+            initial,
+            drain,
+            starve_to,
+        })
+    }
+
+    /// The energy a particle has when it becomes each colour, indexed by colour.
+    pub fn initial(&self) -> &[f32] {
+        &self.initial
+    }
+
+    /// The energy a particle of each colour loses per second, indexed by colour. Zero means
+    /// the colour never starves.
+    pub fn drain(&self) -> &[f32] {
+        &self.drain
+    }
+
+    /// The colour a particle of each colour becomes when its energy runs out, indexed by
+    /// colour.
+    pub fn starve_to(&self) -> &[usize] {
+        &self.starve_to
+    }
+}
+
+/// An interaction matrix with its parameters and, optionally, conversion rules and energy
+/// rules. A `RuleSet` that exists is valid: the fields are private and every constructor validates.
 ///
 /// Every way of building one ends in the private `validated`, and the `with_*` methods copy
 /// the parts they do not replace with struct-update syntax. A field added later is therefore
@@ -220,13 +325,15 @@ pub struct RuleSet {
     matrix: Vec<f32>,
     params: Params,
     conversions: Option<Box<IndexedConversions>>,
+    /// Boxed for the same reason as the conversions: one word when absent.
+    energy: Option<Box<EnergySet>>,
 }
 
 impl RuleSet {
     /// The largest colour count, set by particle colours being `u8` indices.
     pub const MAX_COLOURS: usize = 256;
 
-    /// Builds a rule set from a row-major matrix, without conversions.
+    /// Builds a rule set from a row-major matrix, without conversions and without energy.
     ///
     /// Requires `1 <= colours <= 256`, `matrix.len() == colours * colours`, every weight
     /// finite and in `[-1, 1]`, and valid `params`.
@@ -240,6 +347,7 @@ impl RuleSet {
             matrix,
             params,
             conversions: None,
+            energy: None,
         }
         .validated()
     }
@@ -252,6 +360,14 @@ impl RuleSet {
     /// ([`SimError::ConversionColourOutOfRange`]), then the contact radius against
     /// `r_attract` ([`SimError::InvalidContactRadius`] with `r_attract: Some(..)`). The
     /// search is prepared with `r_attract`, so a larger contact radius could not be honoured.
+    ///
+    /// The energy checks come last. With an energy table: its length against the colour
+    /// count ([`SimError::InvalidEnergyLength`] with the field `"initial"`; the three arrays
+    /// have one length), then each `starve_to` in colour order against the colour count
+    /// ([`SimError::StarveColourOutOfRange`]). Without one: the first conversion rule, in
+    /// list order, whose gain is not `+0.0` by its bits ([`SimError::GainWithoutEnergy`]),
+    /// so `-0.0` is refused too and a rule file with a gain and a forgotten table cannot
+    /// run as if the gain were not there.
     fn validated(mut self) -> Result<RuleSet, SimError> {
         let colours = self.colours;
         if !(1..=Self::MAX_COLOURS).contains(&colours) {
@@ -299,10 +415,38 @@ impl RuleSet {
             }
             indexed.table = ConversionTable::build(conversions, colours);
         }
+        match self.energy.as_deref() {
+            Some(energy) => {
+                if energy.initial.len() != colours {
+                    return Err(SimError::InvalidEnergyLength {
+                        field: "initial",
+                        len: energy.initial.len(),
+                        expected: colours,
+                    });
+                }
+                if let Some(colour) = energy.starve_to.iter().position(|&to| to >= colours) {
+                    return Err(SimError::StarveColourOutOfRange {
+                        colour,
+                        value: energy.starve_to[colour],
+                        colours,
+                    });
+                }
+            }
+            None => {
+                let gains = self.conversions().map_or(&[][..], ConversionSet::rules);
+                if let Some(rule) = gains.iter().position(|rule| rule.gain.to_bits() != 0) {
+                    return Err(SimError::GainWithoutEnergy {
+                        rule,
+                        value: gains[rule].gain,
+                    });
+                }
+            }
+        }
         Ok(self)
     }
 
-    /// A copy with the matrix replaced and every other part kept, conversions included.
+    /// A copy with the matrix replaced and every other part kept, conversions and energy
+    /// included.
     /// The colour count is kept, so `matrix` must hold `colours() * colours()` weights.
     ///
     /// Fails as [`RuleSet::new`] would for this matrix.
@@ -314,7 +458,8 @@ impl RuleSet {
         .validated()
     }
 
-    /// A copy with the parameters replaced and every other part kept, conversions included.
+    /// A copy with the parameters replaced and every other part kept, conversions and energy
+    /// included.
     ///
     /// Fails as [`RuleSet::new`] would for these parameters, and with
     /// [`SimError::InvalidContactRadius`] when the new `r_attract` is below the contact
@@ -327,12 +472,15 @@ impl RuleSet {
         .validated()
     }
 
-    /// A copy with the conversions replaced and every other part kept. `None` removes them.
+    /// A copy with the conversions replaced and every other part kept, energy included.
+    /// `None` removes them.
     ///
     /// Fails with [`SimError::ConversionColourOutOfRange`] for the first rule, in list
-    /// order, that names a colour not below `colours()` (`by`, then `from`, then `to`), and
+    /// order, that names a colour not below `colours()` (`by`, then `from`, then `to`),
     /// otherwise with [`SimError::InvalidContactRadius`] when the contact radius is above
-    /// `r_attract`.
+    /// `r_attract`, and otherwise with [`SimError::GainWithoutEnergy`] when a rule has a
+    /// non-zero gain and this rule set has no energy table. Add the energy first
+    /// ([`RuleSet::with_energy`]), then the conversions with gains.
     pub fn with_conversions(
         &self,
         conversions: Option<ConversionSet>,
@@ -351,7 +499,24 @@ impl RuleSet {
         .validated()
     }
 
-    /// Builds a rule set with random weights, drawn in row-major order as
+    /// A copy with the energy rules replaced and every other part kept, conversions
+    /// included. `None` removes them.
+    ///
+    /// Fails with [`SimError::InvalidEnergyLength`] when the arrays do not have `colours()`
+    /// entries, otherwise with [`SimError::StarveColourOutOfRange`] for the first
+    /// `starve_to`, in colour order, that is not below `colours()`. Removing the energy
+    /// fails with [`SimError::GainWithoutEnergy`] while a conversion rule still has a
+    /// non-zero gain: remove the conversions or zero their gains first.
+    pub fn with_energy(&self, energy: Option<EnergySet>) -> Result<RuleSet, SimError> {
+        RuleSet {
+            energy: energy.map(Box::new),
+            ..self.clone()
+        }
+        .validated()
+    }
+
+    /// Builds a rule set with random weights, without conversions and without energy, drawn
+    /// in row-major order as
     /// `next_f32() * 2.0 - 1.0`. Nothing is drawn if `colours` or `params` is invalid.
     pub fn random(colours: usize, params: Params, rng: &mut Rng) -> Result<RuleSet, SimError> {
         if !(1..=Self::MAX_COLOURS).contains(&colours) {
@@ -385,19 +550,39 @@ impl RuleSet {
         self.conversions.as_deref().map(|indexed| &indexed.set)
     }
 
-    /// The colours whose populations the conversions act on, ascending and without repeats:
-    /// those named as `from` or `to` in a rule. Every colour when there are no conversions.
+    /// The energy rules, or `None` when the rule set has none.
+    pub fn energy(&self) -> Option<&EnergySet> {
+        self.energy.as_deref()
+    }
+
+    /// The colours whose populations the rules act on, ascending and without repeats: those
+    /// named as `from` or `to` in a conversion rule, and, with energy rules, every colour
+    /// that can starve into another one (a positive `drain` and a `starve_to` other than
+    /// itself) together with that `starve_to`.
+    ///
+    /// Every colour when nothing is named: no conversions and no energy rules, or energy
+    /// rules under which no colour can starve into another.
     ///
     /// A colour that appears only as `by` converts others but its own count never changes
     /// through that rule, so it is left out.
     pub fn participating_colours(&self) -> Vec<usize> {
-        let Some(conversions) = self.conversions() else {
-            return (0..self.colours).collect();
-        };
         let mut named = vec![false; self.colours];
-        for rule in conversions.rules() {
-            named[rule.from] = true;
-            named[rule.to] = true;
+        if let Some(conversions) = self.conversions() {
+            for rule in conversions.rules() {
+                named[rule.from] = true;
+                named[rule.to] = true;
+            }
+        }
+        if let Some(energy) = self.energy() {
+            for (colour, (&drain, &to)) in energy.drain.iter().zip(&energy.starve_to).enumerate() {
+                if drain > 0.0 && to != colour {
+                    named[colour] = true;
+                    named[to] = true;
+                }
+            }
+        }
+        if !named.contains(&true) {
+            return (0..self.colours).collect();
         }
         (0..self.colours).filter(|&colour| named[colour]).collect()
     }
@@ -1119,6 +1304,7 @@ mod tests {
             from,
             to,
             probability,
+            gain: 0.0,
         }
     }
 
@@ -1585,7 +1771,8 @@ mod tests {
             big_with.conversion_for(255, 254),
             Some(ConversionOutcome {
                 to: 255,
-                probability: 1.0
+                probability: 1.0,
+                gain: 0.0,
             })
         );
         let past = ConversionSet::new(20.0, vec![rule(0, 1, 256, 1.0)]).unwrap();
@@ -1718,6 +1905,7 @@ mod tests {
                     .map(|r| ConversionOutcome {
                         to: r.to as u8,
                         probability: r.probability,
+                        gain: 0.0,
                     });
                 assert_eq!(
                     rules.conversion_for(by as u8, from as u8),
@@ -1772,7 +1960,8 @@ mod tests {
             rules.conversion_row(1).unwrap()[1],
             Some(ConversionOutcome {
                 to: 2,
-                probability: 0.0
+                probability: 0.0,
+                gain: 0.0,
             })
         );
     }
@@ -1788,7 +1977,8 @@ mod tests {
             changed.conversion_for(2, 1),
             Some(ConversionOutcome {
                 to: 0,
-                probability: 0.5
+                probability: 0.5,
+                gain: 0.0,
             })
         );
         assert!(changed.conversion_row(0).is_none());
@@ -1822,5 +2012,649 @@ mod tests {
         // Clearing the conversions brings every colour back.
         let cleared = repeated.with_conversions(None).unwrap();
         assert_eq!(cleared.participating_colours(), vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    // --- energy ---
+
+    fn gaining(by: usize, from: usize, to: usize, gain: f32) -> Conversion {
+        Conversion {
+            gain,
+            ..rule(by, from, to, 0.5)
+        }
+    }
+
+    /// Predator 0, prey 1, grass 2: predators starve to grass, grass regrows into prey.
+    fn chain() -> EnergySet {
+        EnergySet::new(vec![3.0, 0.0, 6.0], vec![1.0, 0.0, 0.5], vec![2, 1, 1]).unwrap()
+    }
+
+    /// Three entries of valid values with one of them replaced.
+    fn energy_with(field: &str, colour: usize, value: f32) -> Result<EnergySet, SimError> {
+        let mut initial = vec![3.0, 0.0, 6.0];
+        let mut drain = vec![1.0, 0.0, 0.5];
+        match field {
+            "initial" => initial[colour] = value,
+            "drain" => drain[colour] = value,
+            other => panic!("no such field: {other}"),
+        }
+        EnergySet::new(initial, drain, vec![2, 1, 1])
+    }
+
+    #[test]
+    fn energy_set_keeps_its_three_arrays() {
+        let set = chain();
+        assert_eq!(set.initial(), &[3.0, 0.0, 6.0]);
+        assert_eq!(set.drain(), &[1.0, 0.0, 0.5]);
+        assert_eq!(set.starve_to(), &[2, 1, 1]);
+        assert_eq!(set, chain());
+        assert_ne!(
+            set,
+            EnergySet::new(vec![3.0, 0.0, 6.0], vec![1.0, 0.0, 0.5], vec![2, 1, 0]).unwrap()
+        );
+    }
+
+    #[test]
+    fn energy_set_requires_drain_and_starve_to_of_the_length_of_initial() {
+        // Equal lengths are accepted, zero included: only a rule set knows the colour count.
+        assert!(EnergySet::new(vec![], vec![], vec![]).is_ok());
+        assert!(EnergySet::new(vec![1.0], vec![1.0], vec![0]).is_ok());
+        for len in [0, 2, 4] {
+            assert_eq!(
+                EnergySet::new(vec![1.0; 3], vec![1.0; len], vec![0; 3]),
+                Err(SimError::InvalidEnergyLength {
+                    field: "drain",
+                    len,
+                    expected: 3
+                })
+            );
+            assert_eq!(
+                EnergySet::new(vec![1.0; 3], vec![1.0; 3], vec![0; len]),
+                Err(SimError::InvalidEnergyLength {
+                    field: "starve_to",
+                    len,
+                    expected: 3
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn energy_set_checks_initial_and_drain_by_the_rule_of_a_parameter() {
+        for field in ["initial", "drain"] {
+            for good in [0.0, -0.0, f32::MIN_POSITIVE, 1.5, 1e30, f32::MAX] {
+                let set = energy_with(field, 2, good).unwrap();
+                let stored = if field == "initial" {
+                    set.initial()[2]
+                } else {
+                    set.drain()[2]
+                };
+                assert_eq!(stored.to_bits(), good.to_bits(), "{field} = {good:e}");
+            }
+            let largest_subnormal = f32::from_bits(0x007F_FFFF);
+            for bad in [
+                -1.0,
+                -f32::MIN_POSITIVE,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::from_bits(1),
+                largest_subnormal,
+            ] {
+                for colour in 0..3 {
+                    let result = energy_with(field, colour, bad);
+                    assert!(
+                        matches!(
+                            result,
+                            Err(SimError::InvalidEnergyValue { field: f, colour: c, value })
+                                if f == field && c == colour && value.to_bits() == bad.to_bits()
+                        ),
+                        "{field} of colour {colour} = {bad:e}: {result:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn energy_set_reports_lengths_then_values_in_colour_order() {
+        // Everything is wrong: the length of drain is reported, then that of starve_to.
+        assert_eq!(
+            EnergySet::new(vec![-1.0; 2], vec![-1.0; 3], vec![0; 5]),
+            Err(SimError::InvalidEnergyLength {
+                field: "drain",
+                len: 3,
+                expected: 2
+            })
+        );
+        assert_eq!(
+            EnergySet::new(vec![-1.0; 2], vec![-1.0; 2], vec![0; 5]),
+            Err(SimError::InvalidEnergyLength {
+                field: "starve_to",
+                len: 5,
+                expected: 2
+            })
+        );
+        // Within one colour, initial comes before drain.
+        assert_eq!(
+            EnergySet::new(vec![1.0, -2.0], vec![1.0, -3.0], vec![0, 0]),
+            Err(SimError::InvalidEnergyValue {
+                field: "initial",
+                colour: 1,
+                value: -2.0
+            })
+        );
+        // An earlier colour's drain comes before a later colour's initial.
+        assert_eq!(
+            EnergySet::new(vec![1.0, -2.0], vec![-3.0, 1.0], vec![0, 0]),
+            Err(SimError::InvalidEnergyValue {
+                field: "drain",
+                colour: 0,
+                value: -3.0
+            })
+        );
+        // A starve_to past any colour count is not this constructor's business.
+        assert!(EnergySet::new(vec![1.0], vec![1.0], vec![300]).is_ok());
+    }
+
+    #[test]
+    fn new_and_random_have_no_energy() {
+        let built = RuleSet::new(2, vec![0.0; 4], Params::default()).unwrap();
+        assert_eq!(built.energy(), None);
+        let drawn = RuleSet::random(6, Params::default(), &mut Rng::new(3)).unwrap();
+        assert_eq!(drawn.energy(), None);
+    }
+
+    #[test]
+    fn with_energy_stores_it_and_none_clears_it() {
+        let base = plain(3);
+        let with = base.with_energy(Some(chain())).unwrap();
+        assert_eq!(with.energy(), Some(&chain()));
+        assert_eq!(with.colours(), 3);
+        assert_eq!(bits(with.matrix()), bits(base.matrix()));
+        assert_eq!(with.params(), base.params());
+        assert_eq!(with.conversions(), None);
+        assert_ne!(with, base);
+        // The original is untouched.
+        assert_eq!(base.energy(), None);
+
+        let cleared = with.with_energy(None).unwrap();
+        assert_eq!(cleared.energy(), None);
+        assert_eq!(cleared, base);
+    }
+
+    #[test]
+    fn energy_without_conversions_is_allowed_and_so_is_starving_into_itself() {
+        let refill = EnergySet::new(vec![1.0; 2], vec![1.0; 2], vec![0, 1]).unwrap();
+        let rules = plain(2).with_energy(Some(refill.clone())).unwrap();
+        assert_eq!(rules.energy(), Some(&refill));
+        assert_eq!(rules.conversions(), None);
+    }
+
+    #[test]
+    fn the_energy_length_must_equal_the_colour_count() {
+        for len in [0, 1, 2, 4, 300] {
+            let set = EnergySet::new(vec![1.0; len], vec![1.0; len], vec![0; len]).unwrap();
+            assert_eq!(
+                plain(3).with_energy(Some(set)),
+                Err(SimError::InvalidEnergyLength {
+                    field: "initial",
+                    len,
+                    expected: 3
+                })
+            );
+        }
+        let exact = EnergySet::new(vec![1.0; 3], vec![1.0; 3], vec![0; 3]).unwrap();
+        assert!(plain(3).with_energy(Some(exact)).is_ok());
+        let big = RuleSet::new(256, vec![0.0; 256 * 256], Params::default()).unwrap();
+        let full = EnergySet::new(vec![1.0; 256], vec![1.0; 256], vec![255; 256]).unwrap();
+        assert!(big.with_energy(Some(full)).is_ok());
+    }
+
+    #[test]
+    fn a_starve_colour_must_be_below_the_colour_count() {
+        let set =
+            |starve_to: Vec<usize>| EnergySet::new(vec![1.0; 3], vec![1.0; 3], starve_to).unwrap();
+        // 2 is the last colour of three; 3 is the count itself.
+        assert!(plain(3).with_energy(Some(set(vec![2, 2, 2]))).is_ok());
+        for (colour, value) in [(0, 3), (1, 3), (2, 3), (1, 300), (2, usize::MAX)] {
+            let mut starve_to = vec![2, 0, 1];
+            starve_to[colour] = value;
+            assert_eq!(
+                plain(3).with_energy(Some(set(starve_to))),
+                Err(SimError::StarveColourOutOfRange {
+                    colour,
+                    value,
+                    colours: 3
+                }),
+                "colour {colour}, starve_to {value}"
+            );
+        }
+        // With two bad entries the lower colour is reported.
+        assert_eq!(
+            plain(3).with_energy(Some(set(vec![0, 9, 8]))),
+            Err(SimError::StarveColourOutOfRange {
+                colour: 1,
+                value: 9,
+                colours: 3
+            })
+        );
+        // The colour is checked even where the drain is zero and it could never be used.
+        let idle = EnergySet::new(vec![1.0; 3], vec![0.0; 3], vec![0, 1, 3]).unwrap();
+        assert_eq!(
+            plain(3).with_energy(Some(idle)),
+            Err(SimError::StarveColourOutOfRange {
+                colour: 2,
+                value: 3,
+                colours: 3
+            })
+        );
+        // At the largest colour count, 255 is a colour and 256 is not.
+        let big = RuleSet::new(256, vec![0.0; 256 * 256], Params::default()).unwrap();
+        let mut starve_to = vec![255; 256];
+        starve_to[255] = 256;
+        let past = EnergySet::new(vec![1.0; 256], vec![1.0; 256], starve_to).unwrap();
+        assert_eq!(
+            big.with_energy(Some(past)),
+            Err(SimError::StarveColourOutOfRange {
+                colour: 255,
+                value: 256,
+                colours: 256
+            })
+        );
+    }
+
+    #[test]
+    fn the_energy_length_is_reported_before_a_starve_colour() {
+        // Two entries for three colours, and a starve_to that is out of range either way.
+        let set = EnergySet::new(vec![1.0; 2], vec![1.0; 2], vec![9, 9]).unwrap();
+        assert_eq!(
+            plain(3).with_energy(Some(set)),
+            Err(SimError::InvalidEnergyLength {
+                field: "initial",
+                len: 2,
+                expected: 3
+            })
+        );
+    }
+
+    #[test]
+    fn conversion_set_checks_the_gain_by_the_rule_of_a_parameter() {
+        for good in [0.0, -0.0, f32::MIN_POSITIVE, 1.5, 1e30, f32::MAX] {
+            let set = ConversionSet::new(20.0, vec![gaining(0, 1, 0, good)]).unwrap();
+            assert_eq!(set.rules()[0].gain.to_bits(), good.to_bits());
+        }
+        let largest_subnormal = f32::from_bits(0x007F_FFFF);
+        for bad in [
+            -1.0,
+            -f32::MIN_POSITIVE,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(1),
+            largest_subnormal,
+        ] {
+            let result =
+                ConversionSet::new(20.0, vec![gaining(0, 1, 2, 1.0), gaining(0, 2, 0, bad)]);
+            assert!(
+                matches!(
+                    result,
+                    Err(SimError::InvalidGain { rule: 1, value })
+                        if value.to_bits() == bad.to_bits()
+                ),
+                "gain {bad:e}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_gain_is_reported_after_the_probability_and_before_a_duplicate() {
+        let first = rule(0, 1, 0, 0.5);
+        let bad_gain = |by, from, to, probability| Conversion {
+            gain: -1.0,
+            ..rule(by, from, to, probability)
+        };
+        // One rule with every fault: no effect, then probability, then gain, then duplicate.
+        assert_eq!(
+            ConversionSet::new(20.0, vec![first, bad_gain(0, 1, 1, 9.0)]),
+            Err(SimError::ConversionWithoutEffect { rule: 1 })
+        );
+        assert_eq!(
+            ConversionSet::new(20.0, vec![first, bad_gain(0, 1, 2, 9.0)]),
+            Err(SimError::InvalidProbability {
+                rule: 1,
+                value: 9.0
+            })
+        );
+        assert_eq!(
+            ConversionSet::new(20.0, vec![first, bad_gain(0, 1, 2, 0.5)]),
+            Err(SimError::InvalidGain {
+                rule: 1,
+                value: -1.0
+            })
+        );
+        // An earlier rule's gain comes before a later rule's earlier kind of fault.
+        assert_eq!(
+            ConversionSet::new(20.0, vec![bad_gain(0, 1, 0, 0.5), rule(2, 3, 3, 0.5)]),
+            Err(SimError::InvalidGain {
+                rule: 0,
+                value: -1.0
+            })
+        );
+        // The radius still comes first of all.
+        assert_eq!(
+            ConversionSet::new(-1.0, vec![bad_gain(0, 1, 0, 0.5)]),
+            Err(SimError::InvalidContactRadius {
+                value: -1.0,
+                r_attract: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_gain_needs_an_energy_table() {
+        let gains = |second: f32| {
+            ConversionSet::new(20.0, vec![gaining(0, 1, 0, 0.0), gaining(1, 2, 1, second)]).unwrap()
+        };
+        // Zero gains need no table, as every rule set built before energy existed.
+        assert!(plain(3).with_conversions(Some(gains(0.0))).is_ok());
+        // Any other bit pattern does: the smallest normal, an ordinary value, negative zero.
+        for bad in [f32::MIN_POSITIVE, 1.5, f32::MAX, -0.0] {
+            let result = plain(3).with_conversions(Some(gains(bad)));
+            assert!(
+                matches!(
+                    result,
+                    Err(SimError::GainWithoutEnergy { rule: 1, value })
+                        if value.to_bits() == bad.to_bits()
+                ),
+                "gain {bad:e}: {result:?}"
+            );
+            // With a table the same rules are accepted and kept bit for bit.
+            let with = plain(3)
+                .with_energy(Some(chain()))
+                .unwrap()
+                .with_conversions(Some(gains(bad)))
+                .unwrap();
+            assert_eq!(
+                with.conversions().unwrap().rules()[1].gain.to_bits(),
+                bad.to_bits()
+            );
+            assert_eq!(
+                with.conversion_for(1, 2).unwrap().gain.to_bits(),
+                bad.to_bits()
+            );
+            assert_eq!(with.conversion_for(0, 1).unwrap().gain.to_bits(), 0);
+        }
+        // The first rule with a gain is the one reported.
+        let two =
+            ConversionSet::new(20.0, vec![gaining(0, 1, 0, 2.0), gaining(1, 2, 1, 3.0)]).unwrap();
+        assert_eq!(
+            plain(3).with_conversions(Some(two)),
+            Err(SimError::GainWithoutEnergy {
+                rule: 0,
+                value: 2.0
+            })
+        );
+    }
+
+    #[test]
+    fn energy_cannot_be_removed_while_a_rule_has_a_gain() {
+        let fed = ConversionSet::new(20.0, vec![gaining(0, 1, 0, 1.5)]).unwrap();
+        let full = plain(3)
+            .with_energy(Some(chain()))
+            .unwrap()
+            .with_conversions(Some(fed.clone()))
+            .unwrap();
+        assert_eq!(
+            full.with_energy(None),
+            Err(SimError::GainWithoutEnergy {
+                rule: 0,
+                value: 1.5
+            })
+        );
+        // The refusal leaves the original whole.
+        assert_eq!(full.energy(), Some(&chain()));
+        assert_eq!(full.conversions(), Some(&fed));
+
+        // Zeroing the gains first is accepted, and the rules stay.
+        let unfed = ConversionSet::new(20.0, vec![gaining(0, 1, 0, 0.0)]).unwrap();
+        let zeroed = full.with_conversions(Some(unfed.clone())).unwrap();
+        let bare = zeroed.with_energy(None).unwrap();
+        assert_eq!(bare.energy(), None);
+        assert_eq!(bare.conversions(), Some(&unfed));
+        assert_eq!(bare, plain(3).with_conversions(Some(unfed)).unwrap());
+
+        // So is removing the conversions first.
+        let alone = full.with_conversions(None).unwrap();
+        assert_eq!(alone.with_energy(None).unwrap(), plain(3));
+
+        // Another table may replace the first while the gain stays.
+        let other = EnergySet::new(vec![1.0; 3], vec![2.0; 3], vec![0, 0, 0]).unwrap();
+        let swapped = full.with_energy(Some(other.clone())).unwrap();
+        assert_eq!(swapped.energy(), Some(&other));
+        assert_eq!(swapped.conversions(), Some(&fed));
+    }
+
+    #[test]
+    fn the_energy_checks_come_after_every_conversion_check() {
+        let short = EnergySet::new(vec![1.0; 2], vec![1.0; 2], vec![0, 0]).unwrap();
+        let far = EnergySet::new(vec![1.0; 3], vec![1.0; 3], vec![0, 0, 9]).unwrap();
+
+        // A bad conversion colour comes before a gain without a table.
+        let colour_and_gain = ConversionSet::new(20.0, vec![gaining(0, 1, 9, 1.5)]).unwrap();
+        assert_eq!(
+            plain(3).with_conversions(Some(colour_and_gain)),
+            Err(SimError::ConversionColourOutOfRange {
+                rule: 0,
+                field: "to",
+                value: 9,
+                colours: 3
+            })
+        );
+        // So does a contact radius above r_attract.
+        let wide_and_gain = ConversionSet::new(99.0, vec![gaining(0, 1, 0, 1.5)]).unwrap();
+        assert_eq!(
+            plain(3).with_conversions(Some(wide_and_gain)),
+            Err(SimError::InvalidContactRadius {
+                value: 99.0,
+                r_attract: Some(75.0)
+            })
+        );
+
+        // With a table already in place and a contact radius of 20: parameters that are bad
+        // on their own, then r_attract below the contact radius. The energy cannot be at
+        // fault there, so build the bad tables against a rule set whose r_attract is too low.
+        let narrow = plain(3)
+            .with_params(radii(0.0, 0.0, 30.0))
+            .unwrap()
+            .with_conversions(Some(cycle()))
+            .unwrap();
+        for bad in [short.clone(), far.clone()] {
+            assert!(matches!(
+                narrow.with_energy(Some(bad)),
+                Err(SimError::InvalidEnergyLength { .. } | SimError::StarveColourOutOfRange { .. })
+            ));
+        }
+        let with = narrow.with_energy(Some(chain())).unwrap();
+        assert_eq!(
+            with.with_params(radii(0.0, 0.0, 19.0)),
+            Err(SimError::InvalidContactRadius {
+                value: 20.0,
+                r_attract: Some(19.0)
+            })
+        );
+        // The checks of `new` come before the energy checks: a matrix of the wrong length
+        // and a bad parameter are reported for a rule set that carries energy.
+        assert_eq!(
+            with.with_matrix(vec![0.0; 4]),
+            Err(SimError::InvalidMatrixLength { colours: 3, len: 4 })
+        );
+        let bad = Params {
+            friction: -1.0,
+            ..Params::default()
+        };
+        assert_eq!(
+            with.with_params(bad),
+            Err(SimError::InvalidParam {
+                field: "friction",
+                value: -1.0
+            })
+        );
+        // Length before starve colour, with conversions present as well.
+        assert_eq!(
+            narrow.with_energy(Some(short)),
+            Err(SimError::InvalidEnergyLength {
+                field: "initial",
+                len: 2,
+                expected: 3
+            })
+        );
+        assert_eq!(
+            narrow.with_energy(Some(far)),
+            Err(SimError::StarveColourOutOfRange {
+                colour: 2,
+                value: 9,
+                colours: 3
+            })
+        );
+    }
+
+    #[test]
+    fn each_with_method_keeps_every_other_part_energy_included() {
+        let params = Params {
+            friction: 3.5,
+            max_speed: 123.0,
+            ..Params::default()
+        };
+        let fed =
+            ConversionSet::new(20.0, vec![gaining(0, 1, 0, 1.5), gaining(1, 2, 1, 0.0)]).unwrap();
+        let base = RuleSet::new(3, vec![0.125; 9], params)
+            .unwrap()
+            .with_energy(Some(chain()))
+            .unwrap()
+            .with_conversions(Some(fed.clone()))
+            .unwrap();
+        let check = |changed: &RuleSet, matrix: &[f32], params: &Params| {
+            assert_eq!(changed.colours(), 3);
+            assert_eq!(bits(changed.matrix()), bits(matrix));
+            assert_eq!(changed.params(), params);
+        };
+
+        let matrix = vec![-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
+        let changed = base.with_matrix(matrix.clone()).unwrap();
+        check(&changed, &matrix, &params);
+        assert_eq!(changed.energy(), Some(&chain()));
+        assert_eq!(changed.conversions(), Some(&fed));
+        assert_eq!(changed.conversion_for(0, 1), base.conversion_for(0, 1));
+        assert_eq!(changed.with_matrix(base.matrix().to_vec()).unwrap(), base);
+
+        let other = Params {
+            r_repel: 20.0,
+            r_peak: 40.0,
+            r_attract: 60.0,
+            force_strength: 50.0,
+            friction: 1.5,
+            max_speed: 300.0,
+        };
+        let changed = base.with_params(other).unwrap();
+        check(&changed, base.matrix(), &other);
+        assert_eq!(changed.energy(), Some(&chain()));
+        assert_eq!(changed.conversions(), Some(&fed));
+        assert_eq!(changed.with_params(params).unwrap(), base);
+
+        let unfed = ConversionSet::new(30.0, vec![gaining(2, 0, 1, 0.0)]).unwrap();
+        let changed = base.with_conversions(Some(unfed.clone())).unwrap();
+        check(&changed, base.matrix(), &params);
+        assert_eq!(changed.energy(), Some(&chain()));
+        assert_eq!(changed.conversions(), Some(&unfed));
+        assert_eq!(changed.with_conversions(Some(fed.clone())).unwrap(), base);
+        let cleared = base.with_conversions(None).unwrap();
+        check(&cleared, base.matrix(), &params);
+        assert_eq!(cleared.energy(), Some(&chain()));
+        assert_eq!(cleared.conversions(), None);
+
+        let table = EnergySet::new(vec![9.0; 3], vec![0.25; 3], vec![1, 2, 0]).unwrap();
+        let changed = base.with_energy(Some(table.clone())).unwrap();
+        check(&changed, base.matrix(), &params);
+        assert_eq!(changed.energy(), Some(&table));
+        assert_eq!(changed.conversions(), Some(&fed));
+        for from in 0..3u8 {
+            for by in 0..3u8 {
+                assert_eq!(
+                    changed.conversion_for(by, from),
+                    base.conversion_for(by, from)
+                );
+            }
+        }
+        assert_eq!(changed.with_energy(Some(chain())).unwrap(), base);
+        // The original is untouched by all of it.
+        check(&base, &[0.125; 9], &params);
+        assert_eq!(base.energy(), Some(&chain()));
+        assert_eq!(base.conversions(), Some(&fed));
+    }
+
+    #[test]
+    fn the_lookup_table_carries_each_rules_gain() {
+        let fed =
+            ConversionSet::new(20.0, vec![gaining(0, 1, 0, 1.5), gaining(1, 2, 1, 0.0)]).unwrap();
+        let rules = plain(3)
+            .with_energy(Some(chain()))
+            .unwrap()
+            .with_conversions(Some(fed))
+            .unwrap();
+        assert_eq!(
+            rules.conversion_for(0, 1),
+            Some(ConversionOutcome {
+                to: 0,
+                probability: 0.5,
+                gain: 1.5
+            })
+        );
+        assert_eq!(rules.conversion_row(2).unwrap()[1].unwrap().gain, 0.0);
+    }
+
+    #[test]
+    fn participating_colours_include_those_that_starve_into_another() {
+        // Five colours. 0 starves into 2; 1 has no drain; 2 starves into 1; 3 refills
+        // itself; 4 has no drain although its starve_to names 0.
+        let table = EnergySet::new(
+            vec![3.0, 0.0, 6.0, 1.0, 1.0],
+            vec![1.0, 0.0, 1.0, 1.0, 0.0],
+            vec![2, 1, 1, 3, 0],
+        )
+        .unwrap();
+        let alone = plain(5).with_energy(Some(table.clone())).unwrap();
+        assert_eq!(alone.participating_colours(), vec![0, 1, 2]);
+
+        // Conversions add their `from` and `to`, and not their `by`.
+        let set = ConversionSet::new(20.0, vec![rule(3, 4, 3, 0.5)]).unwrap();
+        let both = alone.with_conversions(Some(set.clone())).unwrap();
+        assert_eq!(both.participating_colours(), vec![0, 1, 2, 3, 4]);
+        let set = ConversionSet::new(20.0, vec![rule(4, 1, 0, 0.5)]).unwrap();
+        let narrow = alone.with_conversions(Some(set.clone())).unwrap();
+        assert_eq!(narrow.participating_colours(), vec![0, 1, 2]);
+
+        // Without the table, the conversions alone decide, as before.
+        let bare = plain(5).with_conversions(Some(set)).unwrap();
+        assert_eq!(bare.participating_colours(), vec![0, 1]);
+
+        // A starve_to into a colour nothing else names brings that colour in.
+        let one = EnergySet::new(vec![1.0; 5], vec![0.0, 0.0, 0.0, 2.0, 0.0], vec![0; 5]).unwrap();
+        let single = plain(5).with_energy(Some(one)).unwrap();
+        assert_eq!(single.participating_colours(), vec![0, 3]);
+
+        // A table under which nothing can change colour names nothing, so every colour is
+        // given, as for a rule set with no dynamic part at all.
+        let idle = EnergySet::new(vec![1.0; 5], vec![0.0; 5], vec![4, 3, 2, 1, 0]).unwrap();
+        let inert = plain(5).with_energy(Some(idle)).unwrap();
+        assert_eq!(inert.participating_colours(), vec![0, 1, 2, 3, 4]);
+        let refill = EnergySet::new(vec![1.0; 5], vec![1.0; 5], vec![0, 1, 2, 3, 4]).unwrap();
+        let refilling = plain(5).with_energy(Some(refill)).unwrap();
+        assert_eq!(refilling.participating_colours(), vec![0, 1, 2, 3, 4]);
+
+        // Removing the table brings every colour back.
+        assert_eq!(
+            alone.with_energy(None).unwrap().participating_colours(),
+            vec![0, 1, 2, 3, 4]
+        );
     }
 }

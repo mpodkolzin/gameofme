@@ -79,6 +79,7 @@ fn full_cycle() -> ConversionSet {
             from: (by + 1) % COLOURS,
             to: by,
             probability: 0.05,
+            gain: 0.0,
         })
         .collect();
     ConversionSet::new(25.0, rules).expect("benchmark conversions are valid")

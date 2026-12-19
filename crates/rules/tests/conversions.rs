@@ -93,6 +93,7 @@ fn rule(by: usize, from: usize, to: usize, probability: f32) -> Conversion {
         from,
         to,
         probability,
+        gain: 0.0,
     }
 }
 
@@ -221,7 +222,7 @@ impl Drop for ScratchDir {
 
 #[test]
 fn format_version_is_the_newest_version_read() {
-    assert_eq!(FORMAT_VERSION, 2);
+    assert_eq!(FORMAT_VERSION, 3);
     assert!(
         parse(&example_with(
             "format = 2\n",
@@ -371,7 +372,7 @@ fn a_format_2_file_without_the_table_loads_as_the_format_1_value() {
 
 #[test]
 fn unsupported_versions_name_the_versions_read() {
-    for found in [0_u32, 3, 4, 4_294_967_295] {
+    for found in [0_u32, 4, 5, 4_294_967_295] {
         // With the table and without it, and whatever else is wrong with the file.
         for text in [
             example_with("format = 2\n", &format!("format = {found}\n")),
@@ -389,8 +390,8 @@ fn unsupported_versions_name_the_versions_read() {
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "unsupported format {found}: the `format` key must be 1 or 2, the versions \
-                     this build reads"
+                    "unsupported format {found}: the `format` key must be from 1 to 3, the \
+                     versions this build reads"
                 )
             );
         }
@@ -784,11 +785,11 @@ fn unknown_key_in_the_table_is_reported_with_its_line() {
 
 #[test]
 fn unknown_key_in_a_rule_is_reported_with_its_line() {
-    let bad = "    { by = 1, from = 2, to = 1, probability = 0.2, gain = 3 },";
+    let bad = "    { by = 1, from = 2, to = 1, probability = 0.2, chance = 3 },";
     let text = example_with(RULE_1, &format!("{bad}\n"));
     let message = syntax_message(&text, line_of(&text, bad));
-    assert!(message.contains("unknown field `gain`"), "{message}");
-    for key in ["`by`", "`from`", "`to`", "`probability`"] {
+    assert!(message.contains("unknown field `chance`"), "{message}");
+    for key in ["`by`", "`from`", "`to`", "`probability`", "`gain`"] {
         assert!(message.contains(key), "lists the valid keys: {message}");
     }
 }
@@ -1352,7 +1353,7 @@ fn load_dir_loads_a_directory_of_both_versions() {
     .unwrap();
     fs::write(
         dir.0.join("e-future.toml"),
-        example_with("format = 2\n", "format = 3\n"),
+        example_with("format = 2\n", "format = 4\n"),
     )
     .unwrap();
     save_numbered(&dir.0, "f-saved", "", &example_rules()).unwrap();
@@ -1392,7 +1393,7 @@ fn load_dir_loads_a_directory_of_both_versions() {
     assert!(
         matches!(
             entries[4].1,
-            Err(RuleFileError::UnsupportedFormat { found: 3 })
+            Err(RuleFileError::UnsupportedFormat { found: 4 })
         ),
         "{:?}",
         entries[4].1

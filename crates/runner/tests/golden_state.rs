@@ -7,7 +7,8 @@
 //! another of the same build, so a change that moves both sides the same way passes them. Here
 //! every library entry in `rules/`, and the app's random-rules mode, is stepped from a fixed
 //! seed and its final positions, velocities and colours are hashed and compared with a
-//! constant in [`GOLDEN`].
+//! constant in [`GOLDEN`]. The energies are hashed after them; a rule set without energy
+//! rules has none, so its fingerprint is the one it had before energy existed.
 //!
 //! **What a mismatch means.** The project's determinism guarantee is "same build and machine"
 //! only: the damping in a step uses `exp`, which comes from the platform's maths library, and
@@ -38,7 +39,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use gameofme_rules::load;
-use gameofme_sim::{Params, Particles, Rng, RuleSet, SimError, Simulation, Vec2, World};
+use gameofme_sim::{EnergySet, Params, Particles, Rng, RuleSet, SimError, Simulation, Vec2, World};
 
 /// The seed of every run.
 const SEED: u64 = 7;
@@ -57,7 +58,8 @@ const DT: f32 = 1.0 / 60.0;
 /// interact and to cross the world's edge (measured when the table was first generated, for
 /// the ten rows it then had, the nine static entries and the random-rules mode: each had
 /// between 16 and 197 edge crossings, and a mean path of 25 to 347 units per particle; the
-/// `cycle` row was added later, was not measured this way, and also exercises conversion).
+/// `cycle` and `chain` rows were added later, were not measured this way, and also exercise
+/// conversion and, for `chain`, energy and starvation).
 /// More
 /// steps add run time to every `cargo test` and little coverage: a changed step shows in the
 /// bits from the first one.
@@ -85,6 +87,9 @@ const GOLDEN: &[(&str, u64)] = &[
     // A dynamic entry: its run converts, so this row also pins the conversion step and its
     // random draw, which the rows of the static entries do not reach.
     ("cycle",          0x3664_361b_2405_0ff9),
+    // A dynamic entry with energy: this row also pins the energy passes of the step (credit,
+    // drain and starvation) and the staggered start, and its fingerprint covers the energies.
+    ("chain",          0xb99b_fef9_1d91_686f),
     (RANDOM,           0x8635_ca93_8855_7a68),
 ];
 
@@ -116,13 +121,19 @@ impl Fnv1a {
     }
 }
 
-/// The fingerprint of a state: every position, then every velocity, then every colour, each
-/// in index order.
+/// The fingerprint of a state: every position, then every velocity, then every colour, then
+/// every energy as the little-endian bytes of its bit pattern, each in index order.
+///
+/// Without energy rules the energy array is empty and feeds nothing, so the value is the
+/// hash of the first three alone: the rows recorded before energy existed still hold.
 fn fingerprint(particles: &Particles) -> u64 {
     let mut hash = Fnv1a::new();
     hash.write_vectors(particles.positions());
     hash.write_vectors(particles.velocities());
     hash.write(particles.colours());
+    for energy in particles.energy() {
+        hash.write(&energy.to_bits().to_le_bytes());
+    }
     hash.0
 }
 
@@ -154,12 +165,23 @@ fn random_rules_simulation() -> Result<Simulation, SimError> {
     Simulation::new(world, rules, particles, DT)
 }
 
+/// The rows whose rule file has an `[energy]` table. Every other row, the random-rules mode
+/// included, must run without energy: see [`Run::has_energy_rules`].
+const WITH_ENERGY: &[&str] = &["chain"];
+
 /// The fingerprints of one row's run: of the spawn, of the state one step before [`STEPS`],
-/// and of the state after [`STEPS`] steps, which is the one the table holds.
+/// and of the state after [`STEPS`] steps, which is the one the table holds. With them, what
+/// the run says about energy after its last step.
 struct Run {
     spawn: u64,
     one_step_short: u64,
     end: u64,
+    /// Whether the rule set has energy rules (`rules().energy()`).
+    has_energy_rules: bool,
+    /// `Simulation::starved()` after the last step.
+    starved: u64,
+    /// The length of `particles().energy()` after the last step.
+    energies: usize,
 }
 
 fn run(name: &str) -> Run {
@@ -180,6 +202,9 @@ fn run(name: &str) -> Run {
         spawn,
         one_step_short,
         end: fingerprint(sim.particles()),
+        has_energy_rules: sim.rules().energy().is_some(),
+        starved: sim.starved(),
+        energies: sim.particles().energy().len(),
     }
 }
 
@@ -204,7 +229,9 @@ fn row(name: &str, value: u64) -> String {
 ///
 /// Before comparing, it checks that the fingerprint is sensitive to the stepping, or the
 /// table would guard nothing: for every row the spawn and the state one step short of
-/// [`STEPS`] give other values than the final state.
+/// [`STEPS`] give other values than the final state. It also checks, row by row, that a rule
+/// set without energy rules ends with no energy array and no starvation, and that a row of
+/// [`WITH_ENERGY`] ends with one energy per particle and at least one starvation.
 #[test]
 fn every_rule_file_reaches_its_golden_state() {
     let mut mismatches = String::new();
@@ -216,6 +243,24 @@ fn every_rule_file_reaches_its_golden_state() {
             run.end, run.one_step_short,
             "{name}: the last step changed nothing"
         );
+        // Energy is where the rule file says it is and nowhere else: a rule set without an
+        // `[energy]` table has no energy array and never starves a particle, which is why
+        // its row is the one recorded before energy existed.
+        assert_eq!(
+            run.has_energy_rules,
+            WITH_ENERGY.contains(&name),
+            "{name}: WITH_ENERGY must list exactly the rows whose rules have an energy table"
+        );
+        if run.has_energy_rules {
+            assert_eq!(run.energies, PARTICLES, "{name}: one energy per particle");
+            assert!(run.starved > 0, "{name}: nothing starved in {STEPS} steps");
+        } else {
+            assert_eq!(run.energies, 0, "{name}: energies without an energy table");
+            assert_eq!(
+                run.starved, 0,
+                "{name}: starvations without an energy table"
+            );
+        }
         if run.end != expected {
             count += 1;
             writeln!(
@@ -247,7 +292,11 @@ fn every_rule_file_reaches_its_golden_state() {
 /// one value would mean two entries were built from the same rules.
 #[test]
 fn the_table_has_one_distinct_row_per_entry() {
-    assert_eq!(GOLDEN.len(), 11, "ten library entries and the random mode");
+    assert_eq!(
+        GOLDEN.len(),
+        12,
+        "eleven library entries and the random mode"
+    );
     for (index, &(name, value)) in GOLDEN.iter().enumerate() {
         for &(other, other_value) in &GOLDEN[..index] {
             assert_ne!(name, other, "a name is listed twice");
@@ -256,6 +305,12 @@ fn the_table_has_one_distinct_row_per_entry() {
         if name != RANDOM {
             assert!(rule_file(name).is_file(), "no rules/{name}.toml");
         }
+    }
+    for name in WITH_ENERGY {
+        assert!(
+            GOLDEN.iter().any(|(row, _)| row == name),
+            "{name} is in WITH_ENERGY and has no row"
+        );
     }
 }
 
@@ -302,5 +357,57 @@ fn the_fingerprint_covers_every_field() {
         base,
         state(v(), p(), vec![0, 1]),
         "positions and velocities swapped"
+    );
+}
+
+/// The fingerprint covers the energies, and an empty energy array adds nothing to it.
+///
+/// Two colours without forces, three particles at rest far apart, zero steps: with and
+/// without energy rules the positions, velocities and colours are the same, so only the
+/// energies can tell the fingerprints apart.
+#[test]
+fn the_fingerprint_covers_the_energies_and_an_empty_array_adds_nothing() {
+    let plain = RuleSet::new(2, vec![0.0; 4], Params::default()).unwrap();
+    let with_energy = |initial: Vec<f32>| {
+        let table = EnergySet::new(initial, vec![1.0, 0.0], vec![1, 1]).unwrap();
+        plain.with_energy(Some(table)).unwrap()
+    };
+    let state = |rules: RuleSet| {
+        let positions = vec![
+            Vec2::new(100.0, 100.0),
+            Vec2::new(400.0, 100.0),
+            Vec2::new(700.0, 100.0),
+        ];
+        let particles = Particles::new(positions, vec![Vec2::ZERO; 3], vec![0, 1, 0]).unwrap();
+        Simulation::new(world(), rules, particles, DT).unwrap()
+    };
+
+    // Without energy rules: no energies, and the value is the hash of the three arrays as
+    // it was computed before the energies were added.
+    let bare = state(plain.clone());
+    assert!(bare.particles().energy().is_empty());
+    let mut before = Fnv1a::new();
+    before.write_vectors(bare.particles().positions());
+    before.write_vectors(bare.particles().velocities());
+    before.write(bare.particles().colours());
+    assert_eq!(fingerprint(bare.particles()), before.0);
+
+    let three = state(with_energy(vec![3.0, 0.0]));
+    assert_eq!(three.particles().energy().len(), 3);
+    assert_eq!(three.particles().colours(), bare.particles().colours());
+    assert_ne!(
+        fingerprint(three.particles()),
+        fingerprint(bare.particles()),
+        "energies present"
+    );
+    assert_eq!(
+        fingerprint(three.particles()),
+        fingerprint(state(with_energy(vec![3.0, 0.0])).particles())
+    );
+    let five = state(with_energy(vec![5.0, 0.0]));
+    assert_ne!(
+        fingerprint(three.particles()),
+        fingerprint(five.particles()),
+        "an energy value"
     );
 }

@@ -24,6 +24,9 @@ const GAP: &str = "     ";
 /// The most conversion rules listed; the rest are counted on one more line.
 pub const CONVERSIONS_SHOWN: usize = 6;
 
+/// The most colours listed in the energy block; the rest are counted on one more line.
+pub const ENERGY_SHOWN: usize = 6;
+
 /// The two lines of keys at the bottom of the panel.
 pub const KEY_LINES: [&str; 2] = [
     "arrows move | Tab matrix/params | -/= change (Shift fine) | N random | [ ] library",
@@ -157,6 +160,14 @@ fn status_style(status: &str) -> SpanStyle {
 /// file order, with the three colours in their species colours. It shows the rules, never
 /// the particles' colours, so it too stays the same while the simulation runs. Without
 /// conversions nothing is added.
+///
+/// A rule set with energy rules has a second read-only block after that one: a line
+/// `energy`, then at most [`ENERGY_SHOWN`] colours that have a positive drain, in colour
+/// order, as `colour  start initial  drain drain  -> starve_to` with the two colours in
+/// their species colours. A colour with no drain never starves and is not listed. With
+/// energy rules every conversion line also ends in `  gain <value>`, zero included. The
+/// block shows the table, never the particles' energies. Without energy rules nothing is
+/// added and the conversion lines are as they are without them.
 pub fn panel_model(state: &SimState, controls: &Controls) -> PanelModel {
     use SpanStyle::{Dim, Negative, Plain, Positive, Species};
 
@@ -265,10 +276,42 @@ pub fn panel_model(state: &SimState, controls: &Controls) -> PanelModel {
             model.push_value(rule.from.to_string(), species(rule.from), false);
             model.push(" -> ", Plain);
             model.push_value(rule.to.to_string(), species(rule.to), false);
-            model.push(&format!("   p {}\n", rule.probability), Plain);
+            model.push(&format!("   p {}", rule.probability), Plain);
+            // A gain means something only with energy rules; without them it is zero.
+            if rules.energy().is_some() {
+                model.push(&format!("  gain {}", rule.gain), Plain);
+            }
+            model.push("\n", Plain);
         }
         if listed.len() > CONVERSIONS_SHOWN {
             let more = listed.len() - CONVERSIONS_SHOWN;
+            model.push(&format!("   + {more} more\n"), Plain);
+        }
+    }
+
+    // The energy rules, read-only too: the colours that can starve.
+    if let Some(energy) = rules.energy() {
+        model.push("energy\n", Plain);
+        // A colour and its `starve_to` are below the colour count, which is at most 256.
+        let species = |colour: usize| Species(colour as u8);
+        let draining = || (0..energy.drain().len()).filter(|&colour| energy.drain()[colour] > 0.0);
+        for colour in draining().take(ENERGY_SHOWN) {
+            let to = energy.starve_to()[colour];
+            model.push("   ", Plain);
+            model.push_value(colour.to_string(), species(colour), false);
+            model.push(
+                &format!(
+                    "  start {}  drain {}  -> ",
+                    energy.initial()[colour],
+                    energy.drain()[colour]
+                ),
+                Plain,
+            );
+            model.push_value(to.to_string(), species(to), false);
+            model.push("\n", Plain);
+        }
+        let more = draining().count().saturating_sub(ENERGY_SHOWN);
+        if more > 0 {
             model.push(&format!("   + {more} more\n"), Plain);
         }
     }
@@ -395,7 +438,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::time::TimeUpdateStrategy;
-    use gameofme_sim::{Conversion, ConversionSet, Params};
+    use gameofme_sim::{Conversion, ConversionSet, EnergySet, Params};
 
     use super::*;
     use crate::controls::{Action, ControlsPlugin, LibraryEntry, apply_action};
@@ -1038,6 +1081,7 @@ S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hid
             from,
             to,
             probability: 0.2,
+            gain: 0.0,
         };
         let conversions =
             ConversionSet::new(20.0, vec![rule(0, 1, 0), rule(1, 2, 1), rule(2, 0, 2)]).unwrap();
@@ -1058,6 +1102,7 @@ S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hid
                 from,
                 to: by,
                 probability: 0.125,
+                gain: 0.0,
             })
             .collect();
         assert_eq!(rules.len(), count);
@@ -1167,6 +1212,7 @@ S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hid
                 from: 1,
                 to: 2,
                 probability,
+                gain: 0.0,
             };
             let rules = three_colours()
                 .with_conversions(Some(ConversionSet::new(radius, vec![rule]).unwrap()))
@@ -1225,6 +1271,7 @@ S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hid
             from,
             to,
             probability: 1.0,
+            gain: 0.0,
         };
         let conversions =
             ConversionSet::new(20.0, vec![rule(0, 1, 0), rule(1, 2, 1), rule(2, 0, 2)]).unwrap();
@@ -1340,6 +1387,316 @@ S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hid
                 assert!(mean_ms < 0.1, "{name}: {mean_ms} ms");
             }
         }
+    }
+
+    // --- energy ---
+
+    /// The example of design section 12.4: predator (0), prey (1), grass (2). Predators turn
+    /// prey into predators and gain 1.5; a predator starves to grass and grass to prey.
+    fn chain() -> RuleSet {
+        let energy = EnergySet::new(vec![3.0, 0.0, 6.0], vec![1.0, 0.0, 1.0], vec![2, 1, 1]);
+        let eat = Conversion {
+            by: 0,
+            from: 1,
+            to: 0,
+            probability: 0.008,
+            gain: 1.5,
+        };
+        RuleSet::new(3, vec![0.0; 9], Params::default())
+            .unwrap()
+            .with_energy(Some(energy.unwrap()))
+            .unwrap()
+            .with_conversions(Some(ConversionSet::new(60.0, vec![eat]).unwrap()))
+            .unwrap()
+    }
+
+    /// Sixteen colours, no conversions, and an energy table in which the first `count` odd
+    /// colours (at most 8) drain 0.5 per second from a start of their own number and starve
+    /// to the colour below them. Every other colour has no drain.
+    fn draining(count: usize) -> RuleSet {
+        assert!(count <= 8);
+        let colours = 16;
+        let drains = |colour: usize| colour % 2 == 1 && colour / 2 < count;
+        let energy = EnergySet::new(
+            (0..colours).map(|colour| colour as f32).collect(),
+            (0..colours)
+                .map(|colour| if drains(colour) { 0.5 } else { 0.0 })
+                .collect(),
+            (0..colours)
+                .map(|colour: usize| colour.saturating_sub(1))
+                .collect(),
+        )
+        .unwrap();
+        varied(colours).with_energy(Some(energy)).unwrap()
+    }
+
+    /// The lines of the model from the one that is exactly `first` up to the status line.
+    fn lines_from(rules: RuleSet, first: &str) -> Vec<String> {
+        let state = state_with(Some(rules));
+        let text = panel_model(&state, &controls_for(&state)).text();
+        assert!(text.is_ascii());
+        assert!(text.lines().all(|line| line == line.trim_end()), "{text}");
+        text.lines()
+            .skip_while(|line| *line != first)
+            .take_while(|line| *line != "library: test")
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_model_with_energy_is_this_exact_text() {
+        let state = state_with(Some(chain()));
+        let controls = controls_for(&state);
+        let model = panel_model(&state, &controls);
+        let expected = "\
+rules: start     seed 7
+        0      1      2
+ 0   +0.00  +0.00  +0.00
+ 1   +0.00  +0.00  +0.00
+ 2   +0.00  +0.00  +0.00
+selected: force on colour 0 from colour 0 = 0.0
+   r_repel          25
+   r_peak           50
+   r_attract        75
+   force_strength   100
+   friction         2
+   max_speed        200
+conversion  radius 60
+   0 + 1 -> 0   p 0.008  gain 1.5
+energy
+   0  start 3  drain 1  -> 2
+   2  start 6  drain 1  -> 1
+library: test
+arrows move | Tab matrix/params | -/= change (Shift fine) | N random | [ ] library
+S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hide";
+        assert_eq!(model.text(), expected);
+        assert!(model.text().is_ascii());
+        assert!(model.text().lines().all(|line| line == line.trim_end()));
+        assert!(model.spans.iter().all(|span| !span.text.is_empty()));
+        // Pure: the same state and controls give the same model.
+        assert_eq!(panel_model(&state, &controls), model);
+    }
+
+    #[test]
+    fn without_energy_the_model_has_no_energy_block_and_no_gain() {
+        // The same rule set with its gain zeroed and its table removed: the model is the
+        // model with energy less the block and the gain, and it is exactly the model a rule
+        // set that never had energy gives.
+        let with_energy = chain();
+        let eat = Conversion {
+            gain: 0.0,
+            ..with_energy.conversions().unwrap().rules()[0]
+        };
+        let conversions = ConversionSet::new(60.0, vec![eat]).unwrap();
+        let stripped = with_energy
+            .with_conversions(Some(conversions.clone()))
+            .unwrap()
+            .with_energy(None)
+            .unwrap();
+        assert_eq!(stripped.energy(), None);
+        let never = RuleSet::new(3, vec![0.0; 9], Params::default())
+            .unwrap()
+            .with_conversions(Some(conversions))
+            .unwrap();
+
+        let state = state_with(Some(with_energy));
+        let with = panel_model(&state, &controls_for(&state));
+        let state = state_with(Some(stripped));
+        let without = panel_model(&state, &controls_for(&state));
+        let state = state_with(Some(never));
+        assert_eq!(without, panel_model(&state, &controls_for(&state)));
+
+        assert!(!without.text().contains("energy"));
+        assert!(!without.text().contains("gain"));
+        // (`start` alone is the name on the first line.)
+        assert!(!without.text().contains("  start "));
+        assert!(!without.text().contains("drain"));
+        assert!(
+            without
+                .text()
+                .contains("conversion  radius 60\n   0 + 1 -> 0   p 0.008\nlibrary: test\n")
+        );
+        let block = "energy\n   0  start 3  drain 1  -> 2\n   2  start 6  drain 1  -> 1\n";
+        assert_eq!(
+            with.text().replace(block, "").replace("  gain 1.5", ""),
+            without.text()
+        );
+
+        // A rule set with neither part: nothing of either block.
+        let state = state_with(Some(three_colours()));
+        let plain = panel_model(&state, &controls_for(&state)).text();
+        for word in ["energy", "gain", "conversion", "->", "  start ", "drain"] {
+            assert!(!plain.contains(word), "{word} in {plain}");
+        }
+    }
+
+    #[test]
+    fn the_two_colours_of_an_energy_line_are_species_spans_and_nothing_in_the_block_is_selected() {
+        let state = state_with(Some(chain()));
+        let mut controls = controls_for(&state);
+        let model = panel_model(&state, &controls);
+        // Headers, row labels, the rule's `by`, `from`, `to`, then each energy line's colour
+        // and its `starve_to`.
+        let expected: Vec<(String, u8)> = [0u8, 1, 2, 0, 1, 2, 0, 1, 0, 0, 2, 2, 1]
+            .iter()
+            .map(|&colour| (colour.to_string(), colour))
+            .collect();
+        assert_eq!(species_spans(&model), expected);
+
+        // From the `energy` line on: four species spans, each exactly its number, and the
+        // text between them is plain.
+        let block_start = model
+            .spans
+            .iter()
+            .position(|span| span.text.ends_with("\nenergy\n   "))
+            .expect("the energy line follows the conversion block in one plain span");
+        let block = &model.spans[block_start + 1..];
+        let texts: Vec<(&str, SpanStyle)> = block
+            .iter()
+            .take(7)
+            .map(|span| (span.text.as_str(), span.style))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("0", SpanStyle::Species(0)),
+                ("  start 3  drain 1  -> ", SpanStyle::Plain),
+                ("2", SpanStyle::Species(2)),
+                ("\n   ", SpanStyle::Plain),
+                ("2", SpanStyle::Species(2)),
+                ("  start 6  drain 1  -> ", SpanStyle::Plain),
+                ("1", SpanStyle::Species(1)),
+            ]
+        );
+        assert!(block.iter().all(|span| !span.selected));
+
+        // Wherever the cursor is, exactly one span is selected and it is in neither block.
+        let mut targets: Vec<Target> = ParamField::ALL.into_iter().map(Target::Param).collect();
+        targets.push(weight(2, 2));
+        for target in targets {
+            controls.cursor = target;
+            let model = panel_model(&state, &controls);
+            let chosen = selected(&model);
+            assert_eq!(chosen.len(), 1, "{target:?}");
+            for word in ["->", "start", "gain", "energy"] {
+                assert!(!chosen[0].text.contains(word), "{target:?}");
+            }
+            assert!(
+                model.text().contains(
+                    "energy\n   0  start 3  drain 1  -> 2\n   2  start 6  drain 1  -> 1\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn energy_without_conversions_shows_the_block_right_after_the_parameters() {
+        let energy = EnergySet::new(vec![0.5, 2.0, 0.0], vec![0.25, 0.0, 1.0], vec![1, 1, 2]);
+        let rules = three_colours().with_energy(Some(energy.unwrap())).unwrap();
+        let state = state_with(Some(rules));
+        let text = panel_model(&state, &controls_for(&state)).text();
+        // Short decimals, a colour that starves to itself, a start of zero, and no line for
+        // colour 1, which has no drain.
+        assert!(
+            text.contains(
+                "   max_speed        200\nenergy\n   0  start 0.5  drain 0.25  -> 1\n   \
+                 2  start 0  drain 1  -> 2\nlibrary: test\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("conversion"));
+        assert!(!text.contains("gain"));
+    }
+
+    #[test]
+    fn an_energy_table_in_which_no_colour_drains_shows_the_energy_line_alone() {
+        assert_eq!(lines_from(draining(0), "energy"), ["energy"]);
+    }
+
+    #[test]
+    fn at_most_six_draining_colours_are_listed_and_the_rest_are_counted() {
+        assert_eq!(ENERGY_SHOWN, 6);
+        // Up to six: every draining colour, none of the others, and no count.
+        for count in [1, 5, 6] {
+            let lines = lines_from(draining(count), "energy");
+            assert_eq!(lines.len(), 1 + count, "{lines:?}");
+            assert_eq!(lines[0], "energy");
+            assert_eq!(lines[1], "   1  start 1  drain 0.5  -> 0");
+            assert!(lines.iter().all(|line| !line.contains("more")));
+        }
+        assert_eq!(
+            lines_from(draining(7), "energy"),
+            [
+                "energy",
+                "   1  start 1  drain 0.5  -> 0",
+                "   3  start 3  drain 0.5  -> 2",
+                "   5  start 5  drain 0.5  -> 4",
+                "   7  start 7  drain 0.5  -> 6",
+                "   9  start 9  drain 0.5  -> 8",
+                "   11  start 11  drain 0.5  -> 10",
+                "   + 1 more",
+            ]
+        );
+        // The count is of draining colours left out, not of all colours left out.
+        let eight = lines_from(draining(8), "energy");
+        assert_eq!(eight.len(), 8);
+        assert_eq!(eight[6], "   11  start 11  drain 0.5  -> 10");
+        assert_eq!(eight[7], "   + 2 more");
+    }
+
+    #[test]
+    fn with_energy_every_conversion_line_ends_in_its_gain_and_both_blocks_keep_their_limits() {
+        // Twelve rules with gains 0, 0.25, 0.5, ... and a table in which all four colours
+        // drain: seven lines of conversions with a count, then the energy block.
+        let base = many_conversions(12);
+        let energy = EnergySet::new(vec![4.0; 4], vec![2.0; 4], vec![1, 2, 3, 0]).unwrap();
+        let gains: Vec<Conversion> = base
+            .conversions()
+            .unwrap()
+            .rules()
+            .iter()
+            .enumerate()
+            .map(|(index, rule)| Conversion {
+                gain: index as f32 * 0.25,
+                ..*rule
+            })
+            .collect();
+        let rules = base
+            .with_energy(Some(energy))
+            .unwrap()
+            .with_conversions(Some(ConversionSet::new(7.5, gains).unwrap()))
+            .unwrap();
+        assert_eq!(
+            lines_from(rules.clone(), "conversion  radius 7.5"),
+            [
+                "conversion  radius 7.5",
+                "   0 + 1 -> 0   p 0.125  gain 0",
+                "   0 + 2 -> 0   p 0.125  gain 0.25",
+                "   0 + 3 -> 0   p 0.125  gain 0.5",
+                "   1 + 0 -> 1   p 0.125  gain 0.75",
+                "   1 + 2 -> 1   p 0.125  gain 1",
+                "   1 + 3 -> 1   p 0.125  gain 1.25",
+                "   + 6 more",
+                "energy",
+                "   0  start 4  drain 2  -> 1",
+                "   1  start 4  drain 2  -> 2",
+                "   2  start 4  drain 2  -> 3",
+                "   3  start 4  drain 2  -> 0",
+            ]
+        );
+
+        // The same rules with the gains zeroed and the table removed: the lines stage 1
+        // pinned, with no gain on them.
+        let zeroed = ConversionSet::new(7.5, base.conversions().unwrap().rules().to_vec());
+        let stripped = rules
+            .with_conversions(Some(zeroed.unwrap()))
+            .unwrap()
+            .with_energy(None)
+            .unwrap();
+        let lines = lines_from(stripped, "conversion  radius 7.5");
+        assert_eq!(lines.len(), 8);
+        assert_eq!(lines[1], "   0 + 1 -> 0   p 0.125");
+        assert_eq!(lines[7], "   + 6 more");
     }
 
     // --- through the app ---

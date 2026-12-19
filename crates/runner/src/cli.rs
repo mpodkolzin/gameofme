@@ -37,7 +37,9 @@ Steps a rule file over several seeds and prints metrics as one JSON document.
   --jobs N            worker threads                                                 [min(seeds, cores)]
   --population-every N
                       also report the count of each colour every N steps, from step 0;
-                      at most 100000 records per seed                                [off]
+                      at most 100000 records per seed; for a rule file with an
+                      [energy] table also the mean energy of each colour at each record
+                      and the starvations and conversions after the burn-in          [off]
   --pretty            indent the JSON
   --help
 

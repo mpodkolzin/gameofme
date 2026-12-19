@@ -41,8 +41,8 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use gameofme_sim::{
-    Metrics, MetricsConfig, RuleSet, SimError, Simulation, World, colour_counts, measure,
-    size_histogram,
+    Metrics, MetricsConfig, RuleSet, SimError, Simulation, World, colour_counts, mean_energy,
+    measure, size_histogram,
 };
 use serde::Serialize;
 
@@ -467,6 +467,31 @@ pub struct Population {
     /// The smallest [`cycles`](ColourFigures::cycles) among the participating colours; 0
     /// when there are none. This is the seed's entry in [`PopulationSummary::min_cycles`].
     pub min_cycles: u64,
+    /// The energy figures of the run; `None`, and absent from the JSON, unless the rule set
+    /// has energy rules ([`RuleSet::energy`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energy: Option<PopulationEnergy>,
+}
+
+/// The energy figures of one seed's run under a rule set with energy rules: how often
+/// particles starved and were converted, and the mean energy of each colour over time.
+///
+/// The two counts cover the steps after the burn-in and the series covers every record, as
+/// [`Population::counts`] does.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PopulationEnergy {
+    /// The starvations during steps `burn_in..steps`: [`Simulation::starved`] at the end of
+    /// the run less its value after `burn_in` steps. A particle whose energy ran out and
+    /// which took its colour's `starve_to` colour counts once, also when that is its own
+    /// colour.
+    pub starved: u64,
+    /// The conversions applied during steps `burn_in..steps`, from
+    /// [`Simulation::converted`] in the same way.
+    pub converted: u64,
+    /// One series per colour, in colour order: `mean[c][k]` is the mean energy of the
+    /// particles of colour `c` at record `k` ([`mean_energy`]), and 0 when there are none.
+    /// Every series has one entry per record, like [`Population::counts`].
+    pub mean: Vec<Vec<f64>>,
 }
 
 /// One seed's result.
@@ -607,6 +632,10 @@ impl Report {
 ///   colours. Across seeds, [`population::summarise`]: the fraction of seeds that kept
 ///   every colour, and the spread of those two per-seed minimums. The participating
 ///   colours are [`RuleSet::participating_colours`].
+/// - Energy, only when the population is recorded and the rule set has energy rules
+///   ([`RuleSet::energy`]): per seed, [`PopulationEnergy`], the starvations and conversions
+///   after the burn-in and the mean energy of each colour at each record. Nothing is added
+///   across seeds.
 ///
 /// Means are a sum in index order divided by the count, and deviations a second pass over
 /// the squared differences, so one sample or one seed gives a deviation of exactly 0.
@@ -749,6 +778,14 @@ fn run_seed(
             colours: Vec::new(),
             min_amplitude: 0.0,
             min_cycles: 0,
+            // Only a rule set with energy rules has energy to report.
+            energy: rules.energy().map(|_| PopulationEnergy {
+                starved: 0,
+                converted: 0,
+                mean: (0..rules.colours())
+                    .map(|_| Vec::with_capacity(records))
+                    .collect(),
+            }),
         }
     });
     // Reading the counts does not touch the simulation, so the state and the samples are the
@@ -757,16 +794,30 @@ fn run_seed(
         if let Some(population) = population
             && sim.step_count() % population.every == 0
         {
-            let counts = colour_counts(sim.particles(), population.counts.len());
+            let colours = population.counts.len();
+            let counts = colour_counts(sim.particles(), colours);
             for (series, count) in population.counts.iter_mut().zip(counts) {
                 series.push(count);
+            }
+            if let Some(energy) = &mut population.energy {
+                let means = mean_energy(sim.particles(), colours);
+                for (series, mean) in energy.mean.iter_mut().zip(means) {
+                    series.push(mean);
+                }
             }
         }
     };
     record(&sim, &mut population);
+    // The core's two event counters as they stand after `burn_in` steps. They start at 0, so
+    // this is already right for a burn-in of 0. `burn_in` is at most `steps` and the last
+    // sample is at `steps`, so the loop below passes through it.
+    let mut events_at_burn_in = (sim.starved(), sim.converted());
     for (index, &at) in sample_steps.iter().enumerate() {
         while sim.step_count() < at {
             sim.step();
+            if sim.step_count() == settings.burn_in {
+                events_at_burn_in = (sim.starved(), sim.converted());
+            }
             record(&sim, &mut population);
         }
         let metrics = measure(&sim, &settings.metrics);
@@ -792,6 +843,11 @@ fn run_seed(
         population.min_amplitude = min_amplitude;
         // A minimum of whole cycle counts, far below 2^53: the conversion back is exact.
         population.min_cycles = min_cycles as u64;
+        if let Some(energy) = &mut population.energy {
+            // The counters only rise, so the differences cannot go below 0.
+            energy.starved = sim.starved() - events_at_burn_in.0;
+            energy.converted = sim.converted() - events_at_burn_in.1;
+        }
     }
 
     let count = sample_steps.len() as f64;

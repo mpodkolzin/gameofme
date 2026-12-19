@@ -657,10 +657,11 @@ mod tests {
         );
     }
 
-    /// The eleven rule files of `rules/`, in file-name order.
-    const LIBRARY_NAMES: [&str; 11] = [
+    /// The twelve rule files of `rules/`, in file-name order.
+    const LIBRARY_NAMES: [&str; 12] = [
         "archipelago",
         "boil",
+        "chain",
         "chasers",
         "continents",
         "cycle",
@@ -673,9 +674,9 @@ mod tests {
     ];
 
     #[test]
-    fn setup_with_the_native_host_has_the_eleven_entry_library() {
+    fn setup_with_the_native_host_has_the_twelve_entry_library() {
         let setup = run_setup(setup_from_args(&native_with_args(&[])));
-        assert_eq!(setup.status, "library: 11 entries");
+        assert_eq!(setup.status, "library: 12 entries");
         assert!(setup.warnings.is_empty(), "{:?}", setup.warnings);
         let names: Vec<&str> = setup.library.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, LIBRARY_NAMES);
@@ -683,9 +684,10 @@ mod tests {
             let path = workspace(&format!("rules/{}.toml", entry.name));
             let file = gameofme_rules::load(path.as_ref()).unwrap();
             assert_eq!(entry.rules, file.rules, "{}", entry.name);
-            // The sample and the dynamic entry `cycle` have three colours, the rest six.
+            // The sample and the dynamic entries `cycle` and `chain` have three colours, the
+            // rest six.
             let colours = match entry.name.as_str() {
-                "sample" | "cycle" => 3,
+                "sample" | "cycle" | "chain" => 3,
                 _ => 6,
             };
             assert_eq!(entry.rules.colours(), colours, "{}", entry.name);
@@ -822,7 +824,8 @@ rules = [
                 by: 2,
                 from: 0,
                 to: 2,
-                probability: 0.2
+                probability: 0.2,
+                gain: 0.0,
             }
         );
         // The library entry carries them too.
@@ -899,8 +902,8 @@ rules = [
         let (rules, name) = setup.rules.unwrap();
         assert_eq!(name, "sample");
         assert_eq!(rules.matrix(), &SAMPLE_MATRIX);
-        assert_eq!(setup.library.len(), 11);
-        assert_eq!(setup.status, "library: 11 entries");
+        assert_eq!(setup.library.len(), 12);
+        assert_eq!(setup.status, "library: 12 entries");
     }
 
     #[test]

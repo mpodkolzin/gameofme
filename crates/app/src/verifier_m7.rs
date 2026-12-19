@@ -47,6 +47,7 @@ fn rule(by: usize, from: usize, to: usize, probability: f32) -> Conversion {
         from,
         to,
         probability,
+        gain: 0.0,
     }
 }
 
@@ -1345,3 +1346,4 @@ fn r_peak_and_r_repel_are_not_limited_by_the_contact_radius() {
 
 // Added by the verifier for task 8: the real `cycle` entry and the three small fixes.
 mod cycle_entry;
+mod energy;

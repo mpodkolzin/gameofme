@@ -1,13 +1,18 @@
 //! Particle state as a struct of arrays, and seeded spawning.
 
-use crate::{Rng, RuleSet, SimError, Vec2, World};
+use crate::rng::spawn_fraction;
+use crate::{EnergySet, Rng, RuleSet, SimError, Vec2, World};
 
-/// The particles: position, velocity and colour index, one entry per particle in each array.
+/// The particles: position, velocity and colour index, one entry per particle in each array,
+/// and the energy of each particle when the rule set of their simulation has energy rules.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Particles {
     pub(crate) positions: Vec<Vec2>,
     pub(crate) velocities: Vec<Vec2>,
     pub(crate) colours: Vec<u8>,
+    /// One entry per particle under a rule set with energy rules, otherwise empty. Only a
+    /// `Simulation` writes it.
+    pub(crate) energy: Vec<f32>,
 }
 
 impl Particles {
@@ -15,7 +20,8 @@ impl Particles {
     /// position and velocity component must be finite.
     ///
     /// Colours are checked against a rule set, and positions wrapped into a world, when the
-    /// particles are given to a `Simulation`.
+    /// particles are given to a `Simulation`. The energy array is left empty: particles are
+    /// built before a rule set is known, so the `Simulation` fills it.
     pub fn new(
         positions: Vec<Vec2>,
         velocities: Vec<Vec2>,
@@ -29,6 +35,7 @@ impl Particles {
                 positions,
                 velocities,
                 colours,
+                energy: Vec::new(),
             })
         } else {
             Err(SimError::InvalidParticles)
@@ -107,6 +114,37 @@ impl Particles {
     /// Colour indices, indexed by particle.
     pub fn colours(&self) -> &[u8] {
         &self.colours
+    }
+
+    /// The energy of each particle, indexed by particle, when the particles belong to a
+    /// [`Simulation`](crate::Simulation) whose rule set has energy rules
+    /// ([`RuleSet::energy`]). Empty otherwise: for particles that no simulation holds yet,
+    /// and under a rule set without energy rules.
+    ///
+    /// Every value is finite. A particle starts with its colour's `initial` energy times a
+    /// fraction in `(0, 1]` that depends only on its index, so particles of one colour do
+    /// not all run out on the same step; a particle that changes colour later gets exactly
+    /// the new colour's `initial`.
+    pub fn energy(&self) -> &[f32] {
+        &self.energy
+    }
+
+    /// Sets the energy array from an energy table as at the start of a run:
+    /// `initial[colour] * spawn_fraction(index)` for every particle. With `None` the array
+    /// is emptied. Whatever the array held is overwritten.
+    ///
+    /// Every colour must be below the table's length, which a `Simulation` has checked.
+    pub(crate) fn fill_energy(&mut self, table: Option<&EnergySet>) {
+        self.energy.clear();
+        if let Some(table) = table {
+            let initial = table.initial();
+            self.energy.extend(
+                self.colours
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &colour)| initial[colour as usize] * spawn_fraction(index)),
+            );
+        }
     }
 }
 

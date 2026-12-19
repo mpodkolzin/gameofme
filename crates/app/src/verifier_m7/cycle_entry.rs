@@ -24,7 +24,7 @@ fn real_app(tag: &str, seed: &str) -> (App, PathBuf) {
     let Launch::Run(setup) = setup_from_args(&host).unwrap() else {
         panic!("a run was asked for");
     };
-    assert_eq!(setup.status, "library: 11 entries", "{:?}", setup.warnings);
+    assert_eq!(setup.status, "library: 12 entries", "{:?}", setup.warnings);
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<ButtonInput<KeyCode>>()

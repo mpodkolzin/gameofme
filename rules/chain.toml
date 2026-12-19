@@ -1,0 +1,72 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 3
+name = "chain"
+description = """
+A food chain of three colours: predators (0), prey (1) and grass (2). The three counts rise
+and fall in turn, in the order predators, grass, prey. A round takes about 640 steps, and a
+typical peak is about 0.83 of the particles for predators, 0.76 for grass and 0.55 for prey
+(measured at 1,000 particles in a 1600x900 world). Predators should be seen closing on prey
+and prey moving away from them while grass sits still; that is a claim for the eye, since
+nothing measures direction. No colour was lost in 12,000 steps on 104 seeds, or in 60,000
+steps on 4 seeds.
+A predator in contact with prey turns it into a predator and gains 1.5 seconds of energy. A
+predator starts with 3 seconds and becomes grass when they run out; grass becomes prey after
+4 seconds; prey never starve. Predators are drawn to prey (0.6) and prey are pushed from
+predators (-0.6); both are pushed from their own kind (-0.3); grass has no weights at all.
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Row 0, predators: pushed from their own kind, drawn to prey, indifferent to grass.
+# Row 1, prey: pushed from predators and from their own kind, indifferent to grass.
+# Row 2, grass: all zero, so it moves only when something comes inside `r_repel`.
+# Measured at 1,000 particles in a 1600x900 world on seeds 1-20 over 12,000 steps. Unlike
+# `cycle`, this entry needs its forces: with an all-zero matrix and the tables below the
+# particles settle into a still lattice (mean speed 0) and the swing is too small on some
+# seeds (`min_amplitude` 0.162 to 0.335, against 0.545 to 0.698 here, where the mean speed
+# is about 10.5). Halving the chase (0.3 and -0.3) keeps the rounds and slows the particles
+# to about 7.3. Without the two self weights the smallest swing falls to 0.216. Prey that
+# herd (a self weight of +0.3, at the first values tried) lost the predators on 16 of 20
+# seeds.
+matrix = [
+    [-0.3,  0.6,  0.0],
+    [-0.6, -0.3,  0.0],
+    [ 0.0,  0.0,  0.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+# A particle of colour `by` within `radius` of one of colour `from` turns it into `to`
+# with this probability per step and per pair; `gain` is the energy the converter receives.
+# The one rule: a predator turns prey into a predator and gains 1.5 seconds.
+# Measured with this matrix: the probability sets how deep the rounds are. At 0.003 the
+# smallest swing of a colour was as low as 0.211 of the particles on seeds 201-264 (0.306
+# with 0.004 on the same seeds). At 0.008 the prey are eaten to the last one in every round
+# and come back from the grass; a run whose last record falls in such a gap is reported as
+# lost by the runner's `survived`, which happened on 3 runs of variants with that
+# probability. From 0.0035 to 0.005, and with the radius from 55 to 65, every seed of 1-20
+# kept a swing above 0.34.
+[conversion]
+radius = 60.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.004, gain = 1.5 },
+]
+
+# One entry per colour. A particle loses `drain` energy per second; at zero it becomes
+# `starve_to` with that colour's `initial` energy. A colour with drain 0 never starves.
+# Predators: 3 seconds, then grass. Grass: 4 seconds, then prey. Prey: never.
+# `starved` in the runner's output counts both: each particle that goes round the chain is
+# converted once and starves twice, so it is about twice `converted`.
+# Measured with this matrix: a longer grass delay makes deeper rounds with fewer predators
+# left at the low point (delay 6 with probability 0.008: 6 predators of 1,000 at the lowest
+# on seeds 1-20, against 56 here), and predators cannot come back from zero.
+[energy]
+initial = [3.0, 0.0, 4.0]
+drain = [1.0, 0.0, 1.0]
+starve_to = [2, 1, 1]

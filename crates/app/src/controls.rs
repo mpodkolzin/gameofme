@@ -65,7 +65,8 @@ pub enum Action {
     ToggleFocus,
     /// Moves the value under the cursor one step.
     Nudge(Direction, Step),
-    /// New random weights; the colour count, the parameters and the conversions are kept.
+    /// New random weights; the colour count, the parameters, the conversions and the energy
+    /// rules are kept.
     /// Restarts at this seed.
     Randomise,
     /// The library entry this many places on, wrapping round; restarts at this seed.
@@ -249,18 +250,34 @@ pub fn save_base(origin: &Origin) -> String {
 /// The description written into a saved file: where the rules came from, whether they were
 /// edited, and the app's seed. No clock and nothing typed by the user.
 ///
-/// `converts` is whether the rule set being saved has conversions. Random weights have none
-/// of their own, so a random origin that converts is one where `N` kept the conversions of
-/// the rule set before it, and the description says so: the file name (`random-N-NNN.toml`)
-/// does not. The name of that earlier rule set is not kept, so it is not given. A named
-/// origin's description is the same with or without conversions.
-pub fn save_description(origin: &Origin, edited: bool, seed: u64, converts: bool) -> String {
+/// `converts` is whether the rule set being saved has conversions, and `has_energy` whether
+/// it has energy rules. Random weights have neither of their own, so a random origin with
+/// either is one where `N` kept those parts of the rule set before it, and the description
+/// names each part that was kept: the file name (`random-N-NNN.toml`) does not. The name of
+/// that earlier rule set is not kept, so it is not given. A named origin's description is
+/// the same whatever the rule set holds.
+pub fn save_description(
+    origin: &Origin,
+    edited: bool,
+    seed: u64,
+    converts: bool,
+    has_energy: bool,
+) -> String {
     let from = match origin {
-        Origin::Random { rule_seed } if converts => format!(
-            "random weights (rule seed {rule_seed}) with the conversions of the rule set \
-             before them"
-        ),
-        Origin::Random { rule_seed } => format!("random weights (rule seed {rule_seed})"),
+        Origin::Random { rule_seed } => {
+            let random = format!("random weights (rule seed {rule_seed})");
+            let kept = match (converts, has_energy) {
+                (true, true) => "conversions and the energy rules",
+                (true, false) => "conversions",
+                (false, true) => "energy rules",
+                (false, false) => "",
+            };
+            if kept.is_empty() {
+                random
+            } else {
+                format!("{random} with the {kept} of the rule set before them")
+            }
+        }
         Origin::Named { name } => name.clone(),
     };
     let edited = if edited { ", then edited by hand" } else { "" };
@@ -437,6 +454,7 @@ pub fn apply_action(
                 controls.edited,
                 state.seed,
                 rules.conversions().is_some(),
+                rules.energy().is_some(),
             );
             match host.save(&base, &description, rules) {
                 Ok(label) => {
@@ -514,7 +532,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::time::TimeUpdateStrategy;
-    use gameofme_sim::{Conversion, ConversionSet, Params, Rng};
+    use gameofme_sim::{Conversion, ConversionSet, EnergySet, Params, Rng};
 
     use super::*;
     use crate::host::{MemoryHost, NativeHost};
@@ -2174,6 +2192,7 @@ max_speed = 200.0
                 from,
                 to,
                 probability: 0.2,
+                gain: 0.0,
             })
             .collect();
         assert_eq!(conversions.rules(), expected);
@@ -2500,18 +2519,18 @@ max_speed = 200.0
             name: "cycle".to_owned(),
         };
         assert_eq!(
-            save_description(&random, false, 7, false),
+            save_description(&random, false, 7, false, false),
             "Saved from the gameofme app. Started from random weights (rule seed 9). App seed 7."
         );
         assert_eq!(
-            save_description(&random, false, 7, true),
+            save_description(&random, false, 7, true, false),
             "Saved from the gameofme app. Started from random weights (rule seed 9) with the \
              conversions of the rule set before them. App seed 7."
         );
         // A named origin's conversions are its own: nothing to add.
         for converts in [false, true] {
             assert_eq!(
-                save_description(&named, true, 7, converts),
+                save_description(&named, true, 7, converts, false),
                 "Saved from the gameofme app. Started from cycle, then edited by hand. App \
                  seed 7."
             );
@@ -2530,6 +2549,7 @@ max_speed = 200.0
                 from,
                 to: (from + 1) % 256,
                 probability: 0.123_456_79,
+                gain: 0.0,
             })
             .collect();
         let rules = RuleSet::new(256, vec![0.5; 256 * 256], Params::default())
@@ -2731,5 +2751,386 @@ max_speed = 200.0
                 assert_eq!(count, seen[&step][colour], "colour {colour}, step {step}");
             }
         }
+    }
+
+    // --- energy (milestone 7, stage 2) ---
+
+    /// The example of design section 12.4, built in memory: predator (0), prey (1), grass
+    /// (2). Predators turn prey into predators and gain 1.5; a predator starves to grass
+    /// and grass to prey.
+    fn chain() -> RuleSet {
+        let energy =
+            EnergySet::new(vec![3.0, 0.0, 6.0], vec![1.0, 0.0, 1.0], vec![2, 1, 1]).unwrap();
+        let eat = Conversion {
+            by: 0,
+            from: 1,
+            to: 0,
+            probability: 0.008,
+            gain: 1.5,
+        };
+        RuleSet::new(3, vec![0.0; 9], Params::default())
+            .unwrap()
+            .with_energy(Some(energy))
+            .unwrap()
+            .with_conversions(Some(ConversionSet::new(60.0, vec![eat]).unwrap()))
+            .unwrap()
+    }
+
+    /// Checks that `rules` carries exactly the table and the rule of [`chain`], against
+    /// values written out here and not against another rule set.
+    fn assert_energy_and_gains_of_the_chain(rules: &RuleSet) {
+        let energy = rules.energy().expect("the energy table was dropped");
+        assert_eq!(energy.initial(), [3.0, 0.0, 6.0]);
+        assert_eq!(energy.drain(), [1.0, 0.0, 1.0]);
+        assert_eq!(energy.starve_to(), [2, 1, 1]);
+        let conversions = rules.conversions().expect("the conversions were dropped");
+        assert_eq!(conversions.radius(), 60.0);
+        assert_eq!(
+            conversions.rules(),
+            [Conversion {
+                by: 0,
+                from: 1,
+                to: 0,
+                probability: 0.008,
+                gain: 1.5,
+            }]
+        );
+    }
+
+    /// A library built in memory: `plain` (three colours, nothing else), then `chain`.
+    fn energy_library() -> Vec<LibraryEntry> {
+        let entry = |name: &str, rules| LibraryEntry {
+            name: name.to_owned(),
+            rules,
+        };
+        vec![entry("plain", three_colours()), entry("chain", chain())]
+    }
+
+    /// One save as a host received it.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Received {
+        base: String,
+        description: String,
+        rules: RuleSet,
+    }
+
+    /// A host that keeps what `save` was handed, the rule set as a value: what the app
+    /// passes on, apart from any file format. It has no arguments and no library. A clone
+    /// shares the saves.
+    #[derive(Debug, Clone, Default)]
+    struct RecordingHost {
+        received: std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
+    }
+
+    impl RecordingHost {
+        fn received(&self) -> Vec<Received> {
+            self.received.lock().unwrap().clone()
+        }
+    }
+
+    impl Host for RecordingHost {
+        fn args(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+
+        fn load_rules(&self, value: &str) -> Result<(RuleSet, String), String> {
+            Err(format!("no library entry named {value}"))
+        }
+
+        fn library(&self) -> Result<Vec<crate::host::LibraryFile>, String> {
+            Ok(Vec::new())
+        }
+
+        fn save(&self, base: &str, description: &str, rules: &RuleSet) -> Result<String, String> {
+            let mut received = self.received.lock().unwrap();
+            received.push(Received {
+                base: base.to_owned(),
+                description: description.to_owned(),
+                rules: rules.clone(),
+            });
+            Ok(format!("recorded:{base}-{:03}", received.len()))
+        }
+    }
+
+    #[test]
+    fn a_library_switch_carries_the_energy_and_the_gains_there_away_and_back() {
+        let chain = chain();
+        let mut state = state_with(None);
+        let mut controls = controls_for(&state, energy_library());
+        let host = MemoryHost::default();
+        assert_eq!(state.sim.rules().energy(), None);
+
+        apply_action(&mut state, &mut controls, &host, Action::Library(1));
+        assert_eq!(state.sim.rules(), &three_colours());
+        assert_eq!(state.sim.rules().energy(), None);
+
+        // There.
+        apply_action(&mut state, &mut controls, &host, Action::Library(1));
+        assert_eq!(controls.status, "library: chain (2 of 2)");
+        assert_eq!(state.sim.rules(), &chain);
+        assert_energy_and_gains_of_the_chain(state.sim.rules());
+        assert_eq!(state.rules.as_ref(), Some(&chain));
+        assert_eq!(state.sim.step_count(), 0);
+        assert_eq!(state.sim.chance_seed(), SEED);
+        assert_pinned_rules_are_in_force(&state);
+
+        // Away: neither the table nor the conversions stick to the next entry.
+        apply_action(&mut state, &mut controls, &host, Action::Library(-1));
+        assert_eq!(state.sim.rules(), &three_colours());
+        assert_eq!(state.sim.rules().energy(), None);
+        assert_eq!(state.sim.rules().conversions(), None);
+
+        // And back, by wrapping round the other way.
+        apply_action(&mut state, &mut controls, &host, Action::Library(-1));
+        assert_eq!(controls.library_index, Some(1));
+        assert_eq!(state.sim.rules(), &chain);
+        assert_energy_and_gains_of_the_chain(state.sim.rules());
+        assert_pinned_rules_are_in_force(&state);
+    }
+
+    #[test]
+    fn nudges_and_randomise_keep_the_energy_and_the_gains_of_a_library_entry() {
+        let chain = chain();
+        let mut state = state_with(None);
+        let mut controls = controls_for(&state, energy_library());
+        let host = MemoryHost::default();
+        apply_action(&mut state, &mut controls, &host, Action::Library(2));
+        assert_eq!(state.sim.rules(), &chain);
+        let particles = state.sim.particles().clone();
+
+        // A weight.
+        apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Coarse));
+        assert_eq!(controls.status, "force on colour 0 from colour 0 = 0.1");
+        assert_eq!(state.sim.rules().matrix()[0], 0.1);
+        assert_eq!(state.sim.rules().matrix()[1..], chain.matrix()[1..]);
+        assert_eq!(state.sim.rules().params(), chain.params());
+        assert_energy_and_gains_of_the_chain(state.sim.rules());
+
+        // Every parameter, down the list.
+        apply_action(&mut state, &mut controls, &host, Action::ToggleFocus);
+        for field in ParamField::ALL {
+            assert_eq!(controls.cursor, Target::Param(field));
+            let before = field.get(state.sim.rules().params());
+            apply_action(&mut state, &mut controls, &host, Action::Nudge(Down, Fine));
+            assert_ne!(field.get(state.sim.rules().params()), before, "{field:?}");
+            assert_energy_and_gains_of_the_chain(state.sim.rules());
+            apply_action(
+                &mut state,
+                &mut controls,
+                &host,
+                Action::MoveCursor { dx: 0, dy: 1 },
+            );
+        }
+        // Nudges keep the particles, the step count and the chance seed.
+        assert_eq!(state.sim.particles(), &particles);
+        assert_eq!(state.sim.step_count(), 0);
+        assert_eq!(state.sim.chance_seed(), SEED);
+        assert!(controls.edited);
+        assert_pinned_rules_are_in_force(&state);
+        let nudged = state.sim.rules().clone();
+
+        // `N`, twice because of the unsaved edits: new weights, everything else kept.
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(controls.status, UNSAVED_STATUS);
+        assert_eq!(state.sim.rules(), &nudged);
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(controls.status, "random weights, rule seed 8");
+        let drawn = RuleSet::random(3, *nudged.params(), &mut Rng::new(8)).unwrap();
+        assert_eq!(state.sim.rules().matrix(), drawn.matrix());
+        assert_eq!(state.sim.rules().params(), nudged.params());
+        assert_energy_and_gains_of_the_chain(state.sim.rules());
+        assert_eq!(state.sim.step_count(), 0);
+        assert_eq!(state.sim.chance_seed(), SEED);
+        assert_pinned_rules_are_in_force(&state);
+
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(controls.status, "random weights, rule seed 9");
+        assert_energy_and_gains_of_the_chain(state.sim.rules());
+    }
+
+    #[test]
+    fn r_attract_of_a_rule_set_with_energy_still_stops_at_the_contact_radius() {
+        // The chain's contact radius (60) is above `r_peak` (50): the limit of stage 1
+        // holds with an energy table, and the table is there at the limit.
+        let mut state = state_with(Some(chain()));
+        let mut controls = controls_for(&state, Vec::new());
+        let host = MemoryHost::default();
+        controls.cursor = Target::Param(ParamField::RAttract);
+        for _ in 0..3 {
+            apply_action(
+                &mut state,
+                &mut controls,
+                &host,
+                Action::Nudge(Down, Coarse),
+            );
+        }
+        assert_eq!(state.sim.rules().params().r_attract, 60.0);
+        apply_action(
+            &mut state,
+            &mut controls,
+            &host,
+            Action::Nudge(Down, Coarse),
+        );
+        assert_eq!(
+            controls.status,
+            "r_attract stays at 60.0 (the conversion radius)"
+        );
+        assert_energy_and_gains_of_the_chain(state.sim.rules());
+        assert_pinned_rules_are_in_force(&state);
+    }
+
+    #[test]
+    fn a_save_hands_the_host_the_energy_and_the_gains_of_the_rules_in_force() {
+        let mut state = state_with(Some(chain()));
+        let mut controls = controls_for(&state, Vec::new());
+        controls.origin = Origin::Named {
+            name: "chain".to_owned(),
+        };
+        let host = RecordingHost::default();
+
+        // As loaded: the whole rule set, under the entry's name.
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+        assert_eq!(controls.status, "saved recorded:chain-001");
+        let received = host.received();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].base, "chain");
+        assert_eq!(
+            received[0].description,
+            "Saved from the gameofme app. Started from chain. App seed 7."
+        );
+        assert_eq!(received[0].rules, chain());
+        assert_energy_and_gains_of_the_chain(&received[0].rules);
+
+        // After a nudge: the nudge is in the save, and so are the table and the gain.
+        apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Coarse));
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+        let received = host.received();
+        assert_eq!(received.len(), 2);
+        assert_eq!(
+            received[1].description,
+            "Saved from the gameofme app. Started from chain, then edited by hand. App seed 7."
+        );
+        assert_eq!(&received[1].rules, state.sim.rules());
+        assert_ne!(received[1].rules, chain(), "the nudge is in the save");
+        assert_eq!(received[1].rules.matrix()[0], 0.1);
+        assert_energy_and_gains_of_the_chain(&received[1].rules);
+
+        // After `N`: random weights, and the description says what else the file holds.
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(controls.origin, Origin::Random { rule_seed: 8 });
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+        let received = host.received();
+        assert_eq!(received.len(), 3);
+        assert_eq!(received[2].base, "random-8");
+        assert_eq!(
+            received[2].description,
+            "Saved from the gameofme app. Started from random weights (rule seed 8) with the \
+             conversions and the energy rules of the rule set before them. App seed 7."
+        );
+        assert_eq!(&received[2].rules, state.sim.rules());
+        assert_energy_and_gains_of_the_chain(&received[2].rules);
+
+        // The same rule set again is not saved twice, energy or not.
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+        assert_eq!(host.received().len(), 3);
+        assert_eq!(controls.status, "already saved as recorded:random-8-003");
+    }
+
+    #[test]
+    fn a_save_after_n_on_energy_without_conversions_names_the_energy_rules_alone() {
+        let energy = EnergySet::new(vec![2.0, 2.0, 2.0], vec![1.0, 1.0, 1.0], vec![1, 2, 0]);
+        let decay = three_colours().with_energy(Some(energy.unwrap())).unwrap();
+        let mut state = state_with(Some(decay.clone()));
+        let mut controls = controls_for(&state, Vec::new());
+        let host = RecordingHost::default();
+
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(state.sim.rules().energy(), decay.energy());
+        assert_eq!(state.sim.rules().conversions(), None);
+        apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Coarse));
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+        let received = host.received();
+        assert_eq!(
+            received[0].description,
+            "Saved from the gameofme app. Started from random weights (rule seed 8) with the \
+             energy rules of the rule set before them, then edited by hand. App seed 7."
+        );
+        assert_eq!(received[0].rules.energy(), decay.energy());
+        assert_eq!(&received[0].rules, state.sim.rules());
+    }
+
+    #[test]
+    fn the_description_of_a_save_names_each_part_a_random_origin_kept() {
+        let random = Origin::Random { rule_seed: 9 };
+        let described =
+            |converts, has_energy| save_description(&random, false, 7, converts, has_energy);
+        assert_eq!(
+            described(false, false),
+            "Saved from the gameofme app. Started from random weights (rule seed 9). App seed 7."
+        );
+        // Conversions alone: the text of stage 1, unchanged.
+        assert_eq!(
+            described(true, false),
+            "Saved from the gameofme app. Started from random weights (rule seed 9) with the \
+             conversions of the rule set before them. App seed 7."
+        );
+        assert_eq!(
+            described(false, true),
+            "Saved from the gameofme app. Started from random weights (rule seed 9) with the \
+             energy rules of the rule set before them. App seed 7."
+        );
+        assert_eq!(
+            described(true, true),
+            "Saved from the gameofme app. Started from random weights (rule seed 9) with the \
+             conversions and the energy rules of the rule set before them. App seed 7."
+        );
+        // A named origin's parts are its own: nothing to add, whatever it holds.
+        let named = Origin::Named {
+            name: "chain".to_owned(),
+        };
+        for (converts, has_energy) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                save_description(&named, true, 7, converts, has_energy),
+                "Saved from the gameofme app. Started from chain, then edited by hand. App \
+                 seed 7."
+            );
+        }
+    }
+
+    #[test]
+    fn the_keys_keep_the_energy_and_the_gains_through_a_switch_a_nudge_n_and_s() {
+        let host = RecordingHost::default();
+        let mut app = headless(Box::new(host.clone()), None, energy_library());
+        tap(&mut app, &[KeyCode::BracketRight]);
+        tap(&mut app, &[KeyCode::BracketRight]);
+        assert_eq!(state(&app).sim.rules(), &chain());
+
+        tap(&mut app, &[KeyCode::Equal]);
+        assert_eq!(state(&app).sim.rules().matrix()[0], 0.1);
+        assert_energy_and_gains_of_the_chain(state(&app).sim.rules());
+        tap(&mut app, &[KeyCode::KeyS]);
+        assert_eq!(controls(&app).status, "saved recorded:chain-001");
+
+        tap(&mut app, &[KeyCode::KeyN]);
+        assert_eq!(controls(&app).status, "random weights, rule seed 8");
+        assert_energy_and_gains_of_the_chain(state(&app).sim.rules());
+        tap(&mut app, &[KeyCode::KeyS]);
+
+        let received = host.received();
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0].base, "chain");
+        assert_eq!(received[1].base, "random-8");
+        for save in &received {
+            assert_energy_and_gains_of_the_chain(&save.rules);
+        }
+        assert_eq!(&received[1].rules, state(&app).sim.rules());
+
+        // Away from the entry, a save has neither part.
+        tap(&mut app, &[KeyCode::BracketLeft]);
+        tap(&mut app, &[KeyCode::KeyS]);
+        let plain = &host.received()[2];
+        assert_eq!(plain.base, "plain");
+        assert_eq!(plain.rules.energy(), None);
+        assert_eq!(plain.rules.conversions(), None);
     }
 }

@@ -20,6 +20,7 @@ fn small_rules() -> RuleSet {
         from,
         to: by,
         probability: 0.02,
+        gain: 0.0,
     };
     RuleSet::new(
         3,

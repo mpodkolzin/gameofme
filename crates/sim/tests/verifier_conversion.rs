@@ -87,6 +87,7 @@ fn rule(by: usize, from: usize, to: usize, probability: f32) -> Conversion {
         from,
         to,
         probability,
+        gain: 0.0,
     }
 }
 

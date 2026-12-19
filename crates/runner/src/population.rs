@@ -888,6 +888,7 @@ mod tests {
                 colours,
                 min_amplitude,
                 min_cycles: min_cycles as u64,
+                energy: None,
             }),
         }
     }

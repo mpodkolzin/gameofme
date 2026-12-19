@@ -516,3 +516,447 @@ Where the code departs from the text above.
    measured one.
 6. **One contact radius per rule set.** Default: yes; a per-rule radius can be added later as
    an optional key.
+
+## 12. Stage 2: energy and starvation (designed 2026-12-18)
+
+Written by the architect on 2026-12-18. It replaces the "Energy and starvation" outline of
+section 9; where the two differ, this section holds (the differences are listed in 12.9).
+Claims are tagged **[read]** (in the code or documents), **[measured]** or **[reasoned]**.
+
+Every measurement here comes from a scratch prototype, not from the core: a standalone
+program with the same force law, step order and conversion rule, and the energy pass proposed
+here. Its numbers are statistical evidence only and must be measured again with the real core
+in task 7. The open questions of 12.11 stand at their defaults; the user has not answered them.
+
+### 12.0 What was read, and what was measured
+
+**Read in the code:**
+
+- `Simulation::step` (`crates/sim/src/sim.rs`) fills `pending: Vec<(usize, u8)>` in ascending
+  target order and applies it after the move. The winner `j` is known inside the closure but
+  not recorded.
+- `Particles` (`crates/sim/src/particles.rs`) is built before any rule set is known
+  (`spawn_uniform` takes a colour count), so only the `Simulation` constructor can fill energy.
+- `with_chance_seed` runs after construction, so construction cannot use the chance seed.
+- `RuleSet::validated` is the one validation point, and the `with_*` methods use
+  struct-update syntax, so a new field is carried automatically.
+- `Conversion` has four public fields; 47 struct literals in 19 files build it.
+- `gameofme_rules::Probe` hard-codes one optional table (`conversion`); `format_of` and
+  `same_file` know only conversions.
+- `population::survived` reads only the last record. `RuleSet::participating_colours` names
+  only `from` and `to` of conversion rules.
+- Three places decide "dynamic" by `conversions().is_some()`: `dynamic_library.rs`
+  (`is_dynamic`), `rule_library.rs`, and the save description in `crates/app/src/controls.rs`.
+- The golden fingerprint hashes positions, velocities and colours.
+
+**Measured in the prototype.** Colours: 0 predator, 1 prey, 2 grass. Rule: 0 converts 1 into
+0. Predator starves to grass, grass to prey, prey has no drain. Drain 1 per second, contact
+radius 60, all-zero matrix, 1,000 particles in 1600x900, burn-in 1,000, staggered spawn unless
+stated. "Alive" means predators present at the last record. Amplitude and cycles are the
+per-seed minimum over the three colours, by section 6's definitions. The setting gives the
+conversion probability, then the initial energy of predator and grass.
+
+| Setting | Steps, seeds | Alive | Amplitude | Cycles | Period (steps) |
+|---|---|---|---|---|---|
+| p 0.002, predator 3, grass 3, no gain | 12,000, 101-120 | 20/20 | 0.11-0.18 | 5-14 | 530-981 |
+| same | 60,000, 201-208 | 8/8 | 0.16-0.20 | 40-55 | 673-782 |
+| same, 2,000 particles | 6,000, 1-6 | 6/6 | 0.08-0.11 | 1-5 | |
+| same, radius 40 | 6,000, 1-20 | 0/20 | | | |
+| p 0.008, predator 3, grass 6, no gain | 12,000, 101-120 | 20/20 | 0.27-0.55 | 12-17 | 551-681 |
+| same | 6,000, 101-120 | 20/20 | 0.27-0.52 | 3-6 | 601-717 |
+| same | 40,000, 201-208 | 8/8 | 0.36-0.51 | 41-60 | |
+| same, constant spawn energy | 6,000, 101-120 | 5/20 | | | |
+| same, 2,000 particles | 6,000, 1-6 | 6/6 | 0.31-0.43 | | |
+| same, 300 particles | 6,000, 1-20 | 13/20 | | | |
+| grass 10, p 0.008 / p 0.02 | 6,000, 1-10 | 2/10, 0/10 | | | |
+| gain 1.5, no cap | 12,000, 101-120 | 20/20 | 0.28-0.53 | 10-14 | 731-858 |
+| gain 1.5, cap 6 / cap 3 | 12,000, 101-120 | 19/20, 16/20 | | | |
+| gain 3, no cap | 12,000, 101-120 | 20/20 | 0.07-0.11 | | |
+| gain 1.5, cap 6, constant spawn energy | 6,000, 1-20 | 11/20 | | | |
+| gain 1.5, cap 6, predator chases prey, prey flees | 6,000, 1-20 | 0/20 | | | |
+| the same plus grass weights | 6,000, 1-20 | 4/20 | | | |
+
+No surviving run had a colour at zero on the last record. Starvations ran at about 31,000 to
+38,000 per seed over 12,000 steps.
+
+### 12.1 Step semantics
+
+With `E = rules.energy()`, `C = rules.conversions()`, and `energy[i]` the per-particle state:
+
+1. Steps 1 to 4 of section 3.1 are unchanged. The only addition is that for each converted
+   `i` the pass also records the winning converter `j` and the rule's `gain`. Decisions read
+   start-of-step colours and never read energy.
+2. If `E` is `None`: apply the pending colours as today, and nothing else.
+3. If `E` is `Some`, after the move, in this order:
+   - **Credit.** For each pending entry in list order (ascending target index):
+     `energy[j] = (energy[j] + gain).min(f32::MAX)`.
+   - **Drain and starve.** For each `i` ascending that is not a pending target, with `c` its
+     start-of-step colour and `drain[c] > 0`: `energy[i] -= drain[c] * dt`. If the result is
+     `<= 0`, then `colour[i] = starve_to[c]`, `energy[i] = initial[starve_to[c]]`, and the
+     `starved` counter rises by one. Pending is ascending, so a cursor finds the targets
+     without a lookup.
+   - **Convert.** For each pending entry: `colour[i] = to`, `energy[i] = initial[to]`, and
+     the `converted` counter rises by one.
+4. `steps += 1`.
+
+Consequences:
+
+- **Several prey converted by one predator in a step:** each credits its gain. The sum is
+  taken in ascending prey index, so it is fixed and the same for both searches.
+- **Converted and due to starve in the same step:** conversion wins. The particle was alive
+  in the start-of-step state the decision read, and its energy is reset anyway.
+- **A predator on its last energy that eats this step survives:** credit comes before drain.
+- **A predator that starves this step still converts this step:** decisions read the old
+  colours.
+- **Gains credited to a particle that is itself converted are discarded** by its reset.
+- **A colour with `drain = 0` never starves,** whatever its energy.
+- **`starve_to[c] == c` with a positive drain** refills the energy with no colour change. It
+  is allowed and counted as a starvation.
+- **`initial = 0` with a positive drain** is a colour that lasts one step. Allowed.
+
+Why the searches stay bit-identical **[reasoned]**: the pending list is already
+search-independent (stage 1), and each of the three passes either writes a particle's own
+slot or walks that list in order.
+
+**Spawn energy.** At construction, `energy[i] = initial[colour[i]] * spawn_fraction(i)`, where
+
+```rust
+// crates/sim/src/rng.rs
+const ENERGY_STREAM: u64 = 0x656E_6572_6779_3031;
+/// A value in (0, 1] that depends only on the particle index.
+pub(crate) fn spawn_fraction(index: usize) -> f32
+// = 1.0 - (mix(ENERGY_STREAM ^ index as u64) >> 40) as f32 * (1.0 / 16_777_216.0)
+```
+
+It advances no `Rng`, so the spawn stream is untouched. It does not use the chance seed,
+because that seed is set after construction, and `with_chance_seed` keeps its documented
+meaning. Only step-0 energy is staggered: a particle that changes colour later gets exactly
+`initial`.
+
+### 12.2 Decisions
+
+| Point | Decision | Options and trade-off |
+|---|---|---|
+| Gain | A fixed `gain` per rule, credited to the winning converter. The converted particle gets `initial[to]`. | A transfer of the prey's energy only differs when prey energy varies; here prey has no drain, so it would be a constant. It can be added later as an optional key. One reset rule for every colour change means no special cases. |
+| Cap | None. A credit clamps at `f32::MAX` so the step stays finite. | A per-colour `max` is a real lever (stomach size), but measured survival was 20/20 without it against 19/20 and 16/20 with it. A large uncapped gain flattens the cycle (amplitude 0.07-0.11 at gain 3), which the designer controls with `gain` itself. Adding `max` later costs a format bump. |
+| Loss | A constant `drain` per second, per colour. | A cost of moving couples energy to the forces, which is interesting for evolution, but stage 1 found the forces barely matter and it adds a key and a second source of starvation to explain. Left out. |
+| Zero | `starve_to[c]` with that colour's `initial`. Grass is `initial = delay`, `drain = 1`, no gain. | No timer type and no special case. With `drain = 1` energy reads as seconds of life. |
+| Spawn | `initial` times an index hash in (0, 1], always. | A constant is simpler to explain but makes every unfed particle of a colour starve on one step; measured 5/20 alive against 20/20. A file switch (`spawn = "full"`) would be a knob with one bad setting. |
+| Order | Credit, drain and starve, convert. | Section 9's "drain, credit, test" needs one more pass and differs only by one step's drain. Testing before the credit would kill a predator that had just eaten. |
+| Gain without `[energy]` | Refused (`GainWithoutEnergy`). | Accepting it and ignoring it suits mutation, but a file with `gain` and a forgotten table would silently run as a plain cycle. Cost: parts must be added and removed in order (see 12.3). |
+| Negative gain | Refused. | "Poisonous prey" would work with this pass order; left out as unrequested. |
+| Energy without conversions | Allowed. | A pure decay chain is valid data, and forbidding it is an extra rule. |
+| Satiation, one meal per step | Left out. | Either would make energy feed back into the conversion decision and break "conversions are exactly stage 1". |
+
+### 12.3 Data, in `crates/sim`
+
+```rust
+pub struct Conversion { pub by: usize, pub from: usize, pub to: usize,
+                        pub probability: f32, pub gain: f32 }   // gain is new
+
+/// Per-colour energy rules. Valid if it exists; lengths are checked against a rule set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnergySet { /* initial: Vec<f32>, drain: Vec<f32>, starve_to: Vec<usize>, private */ }
+impl EnergySet {
+    pub fn new(initial: Vec<f32>, drain: Vec<f32>, starve_to: Vec<usize>) -> Result<EnergySet, SimError>;
+    pub fn initial(&self) -> &[f32];
+    pub fn drain(&self) -> &[f32];      // per second
+    pub fn starve_to(&self) -> &[usize];
+}
+impl RuleSet {
+    pub fn energy(&self) -> Option<&EnergySet>;
+    pub fn with_energy(&self, energy: Option<EnergySet>) -> Result<RuleSet, SimError>;
+}
+impl Particles { pub fn energy(&self) -> &[f32]; }   // empty without an energy table
+impl<N: NeighbourSearch> Simulation<N> {
+    pub fn converted(&self) -> u64;   // conversions applied since construction
+    pub fn starved(&self) -> u64;     // starvations since construction
+}
+// metrics.rs: mean energy per colour, 0.0 for a colour with no particle; all zeros without energy
+pub fn mean_energy(particles: &Particles, colours: usize) -> Vec<f64>;
+```
+
+- `RuleSet` stores `energy: Option<Box<EnergySet>>`. `RuleSet::new` and `random` give `None`.
+- `ConversionOutcome` gains `gain`. `pending` becomes a private struct
+  `{ target, to, by, gain }`.
+- `participating_colours()` also names every colour with `drain > 0` and
+  `starve_to != itself`, and that `starve_to`.
+- `Particles::new` keeps its signature and leaves energy empty.
+- `Simulation::with_search` always fills energy from the rule set (or leaves it empty),
+  overwriting whatever came in.
+- `set_rules`: with no table in the new rules, energy is cleared. With a table and an empty
+  array, it is filled as at spawn. Otherwise it is kept.
+- Resuming from a mid-run state is not supported: it would need the step count and the
+  energy.
+
+**Validation.**
+
+- `ConversionSet::new` adds, per rule after the probability check: `gain` by the rule of a
+  `Params` value.
+- `EnergySet::new`: `drain` and `starve_to` have the length of `initial`; then each `initial`
+  and `drain` by the `Params` rule, in colour order.
+- `RuleSet::validated`, after the conversion checks: the length equals `colours`; each
+  `starve_to` is below `colours`; with no energy table every gain's bits are zero.
+- Order matters: add energy before conversions with gains, and remove conversions (or zero
+  the gains) before removing energy.
+
+**New `SimError` variants:**
+
+- `InvalidGain { rule, value }`
+- `GainWithoutEnergy { rule, value }`
+- `InvalidEnergyLength { field, len, expected }`
+- `InvalidEnergyValue { field, colour, value }`
+- `StarveColourOutOfRange { colour, value, colours }`
+
+### 12.4 The rule file, in `crates/rules`
+
+- A build reads formats 1 to 3; `FORMAT_VERSION = 3`.
+- `format_of` gives 3 when `energy()` is `Some`, 2 with conversions only, else 1. Every
+  existing file's output is unchanged.
+- The table check becomes a list of `(table, first version)` pairs,
+  `[("conversion", 2), ("energy", 3)]`, probed in that order.
+- `gain` is optional in a rule and defaults to 0. It is found after the strict parse, so a
+  `gain` in a format 1 or 2 file gives a new
+  `RuleFileError::KeyNeedsFormat { key: "gain", needs: 3, found }`.
+- The writer emits `gain` on every rule when the rule set has energy, and never otherwise.
+- All three `[energy]` keys are required, each an array with one entry per colour.
+- `same_file` compares the gains and the energy arrays as bits.
+- The parse order is `RuleSet::new`, then `with_energy`, then `with_conversions`.
+- `rules/README.md` gets the table, the key, the "energy in seconds when drain is 1"
+  convention and the format 3 notes.
+
+Example (starting values from the prototype's "gain 1.5, no cap" row; the rule-designer
+tunes):
+
+```toml
+# gameofme rule file. Format reference: rules/README.md
+format = 3
+name = "chain"
+description = "Predator (0), prey (1), grass (2). Predators turn prey into predators and gain energy; a starving predator becomes grass; grass regrows into prey."
+
+matrix = [
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+# A particle of colour `by` within `radius` of one of colour `from` turns it into `to`
+# with this probability per step and per pair; `gain` is the energy the converter receives.
+[conversion]
+radius = 60.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.008, gain = 1.5 },
+]
+
+# One entry per colour. A particle loses `drain` energy per second; at zero it becomes
+# `starve_to` with that colour's `initial` energy. A colour with drain 0 never starves.
+[energy]
+initial = [3.0, 0.0, 6.0]
+drain = [1.0, 0.0, 1.0]
+starve_to = [2, 1, 1]
+```
+
+### 12.5 The runner
+
+Only when `--population-every` is set and the rule set has energy, `runs[i].population` gains
+an `energy` object (`skip_serializing_if`, so every existing document is byte-identical with
+or without the flag):
+
+- `starved` and `converted`: events during steps `burn_in..steps`, read from the core's
+  counters.
+- `mean`: one array per colour, the mean energy of that colour's particles at each record, 0
+  when it has none.
+
+Other points:
+
+- `schema` stays 1. Nothing is added to the summary; the suite reads per-seed figures.
+- `survived` is unchanged. Its known weakness (a colour that is momentarily at zero on the
+  last record reads as lost) matters more here, because prey and grass can return from zero.
+- It did not occur in any measured run. If task 7 sees it, the fix is "every spawn colour is
+  reachable from the colours present at the last record through the rules". For rule sets
+  whose conversions all have `to == by` (`cycle`, and the static entries) it equals today's
+  value. It is not built now.
+
+### 12.6 The app
+
+- **No change to `edit.rs`, `simulation.rs` or `host.rs` logic** **[read]**: edits go through
+  `with_matrix` and `with_params`, and switches and saves pass a whole `RuleSet`.
+- **What each action does to energy:**
+  - A nudge keeps it (`set_rules`).
+  - `N` and a library switch rebuild at step 0, so energy is the spawn rule again.
+  - `Shift+R` replays exactly: spawn energy depends only on index, colour and table.
+  - `R` gives a new spawn.
+  - A save writes the rule set and never particle state, so it carries the table and the
+    gains but no energies.
+- **Panel.** A read-only block after the conversion block, when `energy()` is `Some`:
+  - a line `energy`;
+  - one line per colour with a positive drain, `   0  start 3  drain 1  -> 2`, with the two
+    colour numbers in species colours;
+  - at most six, then `+ k more`.
+  - Conversion lines gain `  gain 1.5` when the rule set has energy. Without energy the
+    model is unchanged.
+- **Save description.** The call that passes `conversions().is_some()` becomes "has
+  conversions or energy", and the text says both were kept.
+- **Left out:** live energy in the panel, drawing energy, editing the table with keys.
+- **Gates:** no new dependency; the wasm check stays a gate.
+
+### 12.7 The library box
+
+- `is_dynamic` in both suites becomes `conversions().is_some() || energy().is_some()`.
+- `DynamicTarget` gains `starved: Option<(f64, f64)>`, checked on every surviving seed
+  against `population.energy.starved`. The row check refuses `Some` on an entry without
+  energy and `None` on one with it.
+- The quick check's control removes conversions and then energy before asserting zero
+  amplitude.
+- The entry's row overrides the shape to 12,000 steps: a round is about 650 to 780 steps, so
+  6,000 steps hold only 3 to 6 counted cycles **[measured]**.
+- Starting limits, to be replaced by measurement on the real core: survival at least 0.8,
+  `min_amplitude` at least 0.2, `min_cycles` at least 8, `starved` at least 10,000.
+
+### 12.8 Verification
+
+**Done when,** with the entry at 1,000 particles, 1600x900, 12,000 steps, burn-in 1,000,
+`--population-every 10`, tuning seeds 1-20 and then held-out seeds once:
+
+- the box above holds;
+- every rule file without `[energy]` ends a run with `starved() == 0` and an empty energy
+  array (the exact difference from the static library and from `cycle`);
+- the entry with conversions and energy removed has amplitude exactly 0;
+- the figures at 2,000 particles at the same density are recorded in `LIBRARY.md` (expected:
+  the amplitude does not shrink, where `cycle`'s does). They are reported, not boxed.
+
+**Must stay bit-identical:**
+
+- `golden_state.rs` with its eleven rows untouched.
+- Every rule set without energy, compared against the previous commit over the library and a
+  set of random configurations, as stage 1 did.
+- Runner JSON for every existing file, with and without the flag.
+- `to_toml` of every existing file.
+
+**Automated tests.**
+
+- **Core:**
+  - grid and all-pairs bit-identical over 500 steps with energy, including energy bits, at
+    probabilities 1.0, 0.3 and 0;
+  - same seed gives the same state; particle count constant;
+  - hand-placed cases: two prey eaten by one predator in a step credit twice; eat on the last
+    energy and survive; convert and starve in one step ends as the conversion and counts no
+    starvation; a gain to a particle that is itself converted is discarded; a starving
+    predator still converts;
+  - a timer colour changes on exactly the expected step; `drain = 0` never starves;
+    `starve_to == self` refills;
+  - `spawn_fraction` reference vectors and its range (0, 1];
+  - `set_rules` in its three cases; `with_matrix` and `with_params` keep energy;
+  - every new error variant, and the validation order;
+  - the counters.
+- **Rules:** format 3 round-trips bit for bit; `[energy]` or `gain` in an older format is
+  refused with the right message; format 3 without the table loads; an array of the wrong
+  length is refused; a table given as a bare array is refused.
+- **Runner:** the `energy` object is present only with energy; output is identical across
+  `--jobs`; `starved` matches a count made by diffing colours in a hand-checkable run.
+- **App:** nudge, `N`, switch and save keep the table and the gains; a nudge keeps the
+  energies; `Shift+R` reproduces the runner's counts; the panel block; the wasm check.
+- **Golden:** the fingerprint also hashes energy bits (a no-op for an empty array, so
+  existing rows hold). A twelfth row for the entry is added in task 7.
+- **Benchmark:** no-conversion and conversion-only step times within 3% of before.
+
+**What the verifier should try to break:**
+
+- a second implementation of the energy pass written from 12.1;
+- 256 colours;
+- a starvation chain with zero `initial`;
+- gain `f32::MAX`;
+- a permutation of the particle order (expected to change gain-sum rounding, ties and the
+  spawn stagger only);
+- `set_rules` adding and removing the table mid-run;
+- `-0.0` gains on save.
+
+**A person at the window:** three colours visible at once; predator patches leave grass
+behind which later turns into prey; `Shift+R` replays; the panel shows the energy block;
+after a nudge and `S` the file has `[energy]` and `gain`.
+
+### 12.9 Where this departs from section 9's outline
+
+- **Spawn energy is staggered, not constant.** A constant lost the predators on most seeds
+  **[measured]**. The stagger still takes no draw from any `Rng`.
+- **Sections 4 and 5 do change shape:** `Conversion` gains a public field (47 literals);
+  `ConversionOutcome` and `pending` change; `participating_colours` changes meaning; `Probe`,
+  `format_of` and `same_file` are written for one table; a key inside a rule needs a version
+  check that the table probe cannot do.
+- **Particles are built before a rule set is known,** so the `Simulation` constructor fills
+  the energy and `set_rules` has a stated rule.
+- **The pass order** is credit, drain and starve, convert, and conversion beats starvation.
+- **The dynamic suite assumed "dynamic means conversions"** in three places, and its control
+  removed conversions only.
+- **The standard 6,000 steps are too short** for a round of about 700 steps.
+- **The backlog expected predators to chase prey.** In the prototype, chasing raised contact
+  and wiped out the prey base (0/20 and 4/20 alive). The starting file has an all-zero
+  matrix.
+
+### 12.10 Implementation tasks, in order
+
+1. **Core data.**
+   - Files: `crates/sim/src/rules.rs`, `error.rs`, `lib.rs`; every `Conversion { .. }`
+     literal in the workspace gets `gain: 0.0` (mechanical).
+   - Scope: 12.3 without the step, the particles field or the counters;
+     `participating_colours`.
+   - Done: validation tests for each new variant and the stated order pass; `cargo test` for
+     the whole workspace passes; the golden test is untouched; clippy is clean.
+2. **Core step** (after 1).
+   - Files: `crates/sim/src/particles.rs`, `rng.rs`, `sim.rs`, `metrics.rs`, `lib.rs`,
+     `crates/sim/tests/energy.rs`, `crates/sim/benches/step.rs`; `golden_state.rs` only to
+     hash energy bits.
+   - Scope: 12.1, spawn energy, `set_rules`, the counters, `mean_energy`.
+   - Done: the core tests of 12.8 pass; eleven golden rows unchanged; benchmark within 3%,
+     with the measured figure reported.
+3. **Rule files** (after 1; beside 2).
+   - Files: `crates/rules/src/lib.rs`, its tests, `rules/README.md`.
+   - Scope: 12.4.
+   - Done: the rules tests of 12.8 pass; every existing file's `to_toml` text is unchanged.
+4. **App** (after 1; beside 2 and 3).
+   - Files: `crates/app/src/panel.rs`, `controls.rs` (the save description and tests), tests
+     in `edit.rs`.
+   - Scope: 12.6. Tests that step with energy wait for task 2.
+   - Done: the app tests pass; the wasm check passes; clippy is clean.
+5. **Runner** (after 2).
+   - Files: `crates/runner/src/lib.rs`, tests.
+   - Scope: 12.5.
+   - Done: existing pinned JSON tests pass unedited; the new tests of 12.8 pass.
+6. **Library scaffolding** (after 3 and 5).
+   - Files: `crates/runner/tests/dynamic_library.rs`, `rule_library.rs`.
+   - Scope: 12.7, with scaffolding tests using a proof rule set, as stage 1 did.
+   - Done: both suites pass with no energy entry, and fail with a clear message for an
+     energy file without a row or without a `starved` limit.
+7. **The entry** (rule-designer, after 2, 3 and 6).
+   - Files: `rules/chain.toml`, `rules/LIBRARY.md`, its row, the twelfth golden row, the
+     library-size counts listed in the header of `dynamic_library.rs`.
+   - Done: 12.8's "done when" holds on held-out seeds; the figures at 1,000 and 2,000
+     particles are recorded; the designer reports whether any non-zero matrix survives and
+     whether `survived` or `cycles` misread the real series.
+8. **Records.**
+   - Files: `CLAUDE.md`, `BACKLOG.md`, an "as built" amendment to this section.
+   - Done: they describe what was built, and the window check is listed as pending.
+
+### 12.11 Open questions for the user
+
+1. **Spawn energy staggered by an index hash, not constant?** Default: yes, always.
+2. **An energy cap per colour (`max`) now?** Default: no; adding it later is a format bump.
+3. **Gain: fixed per rule only, with no transfer of the prey's energy?** Default: yes.
+4. **Loss: constant drain only, with no cost of moving?** Default: yes.
+5. **The eaten prey becomes a predator** (the fixed-count stand-in for reproduction)?
+   Default: yes. The data also allows "prey becomes grass", but then nothing creates
+   predators.
+6. **The entry's box runs 12,000 steps, not 6,000?** Default: yes, for this row only.
+7. **Is an all-zero matrix acceptable for the first entry** if no chasing matrix survives?
+   Default: yes, with the designer's attempts recorded. It would again be a gas whose waves
+   do not need the forces.
+8. **`gain` without `[energy]`: refused, not ignored?** Default: refused.
+9. **Entry name.** Default: `chain`.

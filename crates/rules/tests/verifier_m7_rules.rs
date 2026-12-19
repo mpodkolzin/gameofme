@@ -164,6 +164,7 @@ fn random_rule_set(rng: &mut Rng) -> RuleSet {
             from,
             to,
             probability: awkward_unit(rng),
+            gain: 0.0,
         });
     }
     // Shuffle: the order is part of the value.
@@ -233,6 +234,7 @@ fn full_table(probability: f32) -> RuleSet {
             from,
             to: (from + 1) % 256,
             probability,
+            gain: 0.0,
         })
         .collect();
     RuleSet::new(256, vec![0.5; 256 * 256], Params::default())
@@ -465,7 +467,7 @@ fn save_then_load_gives_the_value_and_numbering_is_unaffected_by_conversions() {
         }
     }
 
-    // load_dir: both versions, a format 1 file with the table, a format 3 file, in name order.
+    // load_dir: both versions, a format 1 file with the table, a format 4 file, in name order.
     fs::write(
         dir.0.join("a-old-with-table.toml"),
         saved[0].1.replace("format = 2", "format = 1"),
@@ -473,7 +475,7 @@ fn save_then_load_gives_the_value_and_numbering_is_unaffected_by_conversions() {
     .unwrap();
     fs::write(
         dir.0.join("b-newer.toml"),
-        saved[0].1.replace("format = 2", "format = 3"),
+        saved[0].1.replace("format = 2", "format = 4"),
     )
     .unwrap();
     let listed = load_dir(&dir.0).unwrap();
@@ -484,7 +486,7 @@ fn save_then_load_gives_the_value_and_numbering_is_unaffected_by_conversions() {
     );
     assert_eq!(
         listed[1].1.as_ref().unwrap_err().to_string(),
-        "unsupported format 3: the `format` key must be 1 or 2, the versions this build reads"
+        "unsupported format 4: the `format` key must be from 1 to 3, the versions this build reads"
     );
     for (index, (path, result)) in listed[2..14].iter().enumerate() {
         assert_eq!(path, &dir.0.join(format!("mix-{:03}.toml", index + 1)));

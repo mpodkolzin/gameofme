@@ -63,6 +63,20 @@ pub(crate) fn chance(seed: u64, step: u64, target: usize, source: usize) -> f32 
     (h >> 40) as f32 * (1.0 / 16_777_216.0)
 }
 
+/// The stream tag of the spawn-energy stagger ("energy01" in ASCII).
+const ENERGY_STREAM: u64 = 0x656E_6572_6779_3031;
+
+/// A value in `(0, 1]` that depends only on the particle index: the share of its colour's
+/// initial energy a particle starts a run with (design 07, section 12.1).
+///
+/// Like [`chance`] it holds no state and advances no [`Rng`], so the spawn stream is
+/// untouched by it. It does not take the chance seed, which is set after construction: the
+/// stagger is the same for every seed. The value is one minus a 24-bit fraction in `[0, 1)`,
+/// which is exact in `f32`, so the smallest result is `2^-24` and the largest is 1.
+pub(crate) fn spawn_fraction(index: usize) -> f32 {
+    1.0 - (mix(ENERGY_STREAM ^ index as u64) >> 40) as f32 * (1.0 / 16_777_216.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +257,102 @@ mod tests {
         assert_eq!(
             chance(11, 22, 33, 44).to_bits(),
             chance(11, 22, 33, 44).to_bits()
+        );
+    }
+
+    // --- spawn_fraction ---
+
+    /// `spawn_fraction` by the arithmetic of the design (section 12.1) written out
+    /// independently of `spawn_fraction`, `mix` and `Rng`.
+    fn reference_fraction(index: u64) -> f32 {
+        let tag = u64::from_be_bytes(*b"energy01");
+        1.0 - (reference_round(tag ^ index) >> 40) as f32 / 16_777_216.0
+    }
+
+    #[test]
+    fn the_energy_tag_is_the_design_constant_and_not_the_conversion_tag() {
+        assert_eq!(ENERGY_STREAM, 0x656E_6572_6779_3031);
+        assert_eq!(ENERGY_STREAM, u64::from_be_bytes(*b"energy01"));
+        assert_ne!(ENERGY_STREAM, CONVERSION_STREAM);
+    }
+
+    #[test]
+    fn spawn_fraction_matches_reference_vectors() {
+        // `f32::to_bits` of 0.92608523, 0.27190721, 0.5424354, 0.09427017, 0.48318797 and
+        // 0.05197561. Computed outside this crate (the same arithmetic in a Python script)
+        // when the function was written, on 2026-12-18. The last index is the largest that
+        // is the same on 32-bit and 64-bit hosts.
+        let pinned: [(usize, u32); 6] = [
+            (0, 0x3F6D_13EC),
+            (1, 0x3E8B_376C),
+            (2, 0x3F0A_DD0C),
+            (999, 0x3DC1_10B8),
+            (4_999, 0x3EF7_646A),
+            (u32::MAX as usize, 0x3D54_E460),
+        ];
+        for (index, bits) in pinned {
+            let value = spawn_fraction(index);
+            assert_eq!(
+                value.to_bits(),
+                reference_fraction(index as u64).to_bits(),
+                "spawn_fraction({index}) against the written-out arithmetic"
+            );
+            assert_eq!(
+                value.to_bits(),
+                bits,
+                "spawn_fraction({index}) = {value} ({:#010X})",
+                value.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn spawn_fraction_is_above_zero_and_at_most_one() {
+        let (mut min, mut max) = (f32::MAX, f32::MIN);
+        let mut sum = 0.0_f64;
+        for index in 0..100_000 {
+            let value = spawn_fraction(index);
+            assert!(
+                value > 0.0 && value <= 1.0,
+                "spawn_fraction({index}) = {value}"
+            );
+            assert_eq!(
+                value.to_bits(),
+                reference_fraction(index as u64).to_bits(),
+                "spawn_fraction({index})"
+            );
+            min = min.min(value);
+            max = max.max(value);
+            sum += value as f64;
+        }
+        // 100,000 values spread over the interval and average one half.
+        assert!(min < 0.001, "smallest fraction was {min}");
+        assert!(max > 0.999, "largest fraction was {max}");
+        let mean = sum / 100_000.0;
+        assert!((mean - 0.5).abs() < 0.01, "mean fraction was {mean}");
+    }
+
+    #[test]
+    fn the_extreme_spawn_fractions_are_exact_and_inside_the_range() {
+        // The 24-bit fraction is exact in `f32`, and so is one minus it: the two ends of
+        // what the scaling can produce are 1 and 2^-24, never 0.
+        let scale = 1.0_f32 / 16_777_216.0;
+        let smallest = 1.0 - (u64::MAX >> 40) as f32 * scale;
+        let largest = 1.0 - 0.0 * scale;
+        assert_eq!(smallest, scale);
+        assert!(smallest > 0.0);
+        assert_eq!(largest, 1.0);
+    }
+
+    #[test]
+    fn spawn_fraction_is_a_pure_function_of_the_index() {
+        assert_eq!(spawn_fraction(77).to_bits(), spawn_fraction(77).to_bits());
+        let differing = (0..1_000)
+            .filter(|&index| spawn_fraction(index) != spawn_fraction(index + 1))
+            .count();
+        assert!(
+            differing >= 999,
+            "only {differing} of 1000 neighbours differ"
         );
     }
 

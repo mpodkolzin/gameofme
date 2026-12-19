@@ -116,6 +116,52 @@ pub enum SimError {
         /// The position of the earlier rule with the same pair.
         first: usize,
     },
+    /// A conversion rule's gain is negative, not finite or subnormal.
+    InvalidGain {
+        /// The rule's position in the list, from zero.
+        rule: usize,
+        /// The rejected gain.
+        value: f32,
+    },
+    /// A conversion rule has a gain that is not `+0.0` (by its bits), in a rule set without
+    /// an energy table. The gain would have no effect, so it is refused instead of ignored.
+    GainWithoutEnergy {
+        /// The rule's position in the list, from zero.
+        rule: usize,
+        /// The rejected gain.
+        value: f32,
+    },
+    /// An array of an energy table has the wrong number of entries. From
+    /// [`EnergySet::new`](crate::EnergySet::new), `field` is `"drain"` or `"starve_to"` and
+    /// `expected` is the length of `initial`; from a rule set, `field` is `"initial"` (the
+    /// three arrays have one length by then) and `expected` is the colour count.
+    InvalidEnergyLength {
+        /// Which array was rejected.
+        field: &'static str,
+        /// The number of entries it holds.
+        len: usize,
+        /// The number of entries it must hold.
+        expected: usize,
+    },
+    /// An energy value is negative, not finite or subnormal. `field` is `"initial"` or
+    /// `"drain"`.
+    InvalidEnergyValue {
+        /// Which array the value is in.
+        field: &'static str,
+        /// The colour the value belongs to, from zero.
+        colour: usize,
+        /// The rejected value.
+        value: f32,
+    },
+    /// A `starve_to` of an energy table is not below the rule set's colour count.
+    StarveColourOutOfRange {
+        /// The colour whose `starve_to` was rejected, from zero.
+        colour: usize,
+        /// The rejected `starve_to`.
+        value: usize,
+        /// The rule set's colour count.
+        colours: usize,
+    },
 }
 
 impl fmt::Display for SimError {
@@ -214,6 +260,42 @@ impl fmt::Display for SimError {
                 "conversion rule {rule} has the same by and from as rule {first}; a pair may \
                  have one rule"
             ),
+            SimError::InvalidGain { rule, value } => write!(
+                f,
+                "conversion rule {rule}: gain is {value:?}; it must be finite, not negative \
+                 and not subnormal"
+            ),
+            SimError::GainWithoutEnergy { rule, value } => write!(
+                f,
+                "conversion rule {rule}: gain is {value:?}, but the rule set has no energy \
+                 table; without one every gain must be 0.0"
+            ),
+            SimError::InvalidEnergyLength {
+                field,
+                len,
+                expected,
+            } => write!(
+                f,
+                "energy {field} holds {len} entries; it must hold {expected}, one per colour"
+            ),
+            SimError::InvalidEnergyValue {
+                field,
+                colour,
+                value,
+            } => write!(
+                f,
+                "energy {field} of colour {colour} is {value:?}; it must be finite, not \
+                 negative and not subnormal"
+            ),
+            SimError::StarveColourOutOfRange {
+                colour,
+                value,
+                colours,
+            } => write!(
+                f,
+                "energy starve_to of colour {colour} is {value}; with {colours} colours it \
+                 must be below {colours} (colours count from 0)"
+            ),
         }
     }
 }
@@ -225,7 +307,7 @@ mod tests {
     use super::*;
 
     /// One value of every variant, with payloads that are easy to find in a message.
-    fn all() -> [SimError; 17] {
+    fn all() -> [SimError; 22] {
         [
             SimError::InvalidWorld {
                 field: "width",
@@ -278,6 +360,29 @@ mod tests {
                 rule: 16,
                 first: 12,
             },
+            SimError::InvalidGain {
+                rule: 17,
+                value: -2.75,
+            },
+            SimError::GainWithoutEnergy {
+                rule: 18,
+                value: 1.625,
+            },
+            SimError::InvalidEnergyLength {
+                field: "starve_to",
+                len: 19,
+                expected: 21,
+            },
+            SimError::InvalidEnergyValue {
+                field: "drain",
+                colour: 23,
+                value: -4.375,
+            },
+            SimError::StarveColourOutOfRange {
+                colour: 24,
+                value: 301,
+                colours: 7,
+            },
         ]
     }
 
@@ -294,7 +399,7 @@ mod tests {
 
     #[test]
     fn every_message_contains_its_payload() {
-        let expected: [&[&str]; 17] = [
+        let expected: [&[&str]; 22] = [
             &["width", "-3.5"],
             &["friction", "-7.25"],
             &["r_repel", "61.5", "r_peak", "52.5", "r_attract", "43.5"],
@@ -312,6 +417,11 @@ mod tests {
             &["rule 14", "from", "to"],
             &["rule 15", "probability", "1.125"],
             &["rule 16", "rule 12", "by", "from"],
+            &["rule 17", "gain", "-2.75"],
+            &["rule 18", "gain", "1.625", "energy"],
+            &["energy", "starve_to", "19", "21"],
+            &["energy", "drain", "colour 23", "-4.375"],
+            &["energy", "starve_to", "colour 24", "301", "7 colours"],
         ];
         for (error, parts) in all().iter().zip(expected) {
             let message = error.to_string();
@@ -396,6 +506,74 @@ mod tests {
             above.to_string(),
             "conversion radius is 80.0; it must be at most r_attract, which is 75.0"
         );
+    }
+
+    #[test]
+    fn energy_messages_match_the_documented_wording() {
+        let gain = SimError::InvalidGain {
+            rule: 3,
+            value: f32::NAN,
+        };
+        assert_eq!(
+            gain.to_string(),
+            "conversion rule 3: gain is NaN; it must be finite, not negative and not subnormal"
+        );
+        // A negative zero is refused without a table, and the message must show the sign.
+        let alone = SimError::GainWithoutEnergy {
+            rule: 1,
+            value: -0.0,
+        };
+        assert_eq!(
+            alone.to_string(),
+            "conversion rule 1: gain is -0.0, but the rule set has no energy table; without \
+             one every gain must be 0.0"
+        );
+        let length = SimError::InvalidEnergyLength {
+            field: "drain",
+            len: 2,
+            expected: 3,
+        };
+        assert_eq!(
+            length.to_string(),
+            "energy drain holds 2 entries; it must hold 3, one per colour"
+        );
+        let value = SimError::InvalidEnergyValue {
+            field: "initial",
+            colour: 2,
+            value: f32::from_bits(1),
+        };
+        assert_eq!(
+            value.to_string(),
+            "energy initial of colour 2 is 1e-45; it must be finite, not negative and not \
+             subnormal"
+        );
+        let starve = SimError::StarveColourOutOfRange {
+            colour: 0,
+            value: 3,
+            colours: 3,
+        };
+        assert_eq!(
+            starve.to_string(),
+            "energy starve_to of colour 0 is 3; with 3 colours it must be below 3 (colours \
+             count from 0)"
+        );
+        // Each array's name appears alone in its message.
+        for (field, others) in [
+            ("initial", ["drain", "starve_to"]),
+            ("drain", ["initial", "starve_to"]),
+            ("starve_to", ["initial", "drain"]),
+        ] {
+            let message = SimError::InvalidEnergyLength {
+                field,
+                len: 1,
+                expected: 2,
+            }
+            .to_string();
+            assert!(message.contains(field), "{message:?}");
+            for other in others {
+                assert!(!message.contains(other), "{message:?} names {other}");
+            }
+        }
     }
 
     #[test]

@@ -2,7 +2,8 @@
 
 A rule file is one rule set: an interaction matrix and the six shared parameters, with a name
 and a description, and optionally a table of conversions (colour changes on contact; see
-"Conversions"). Files are TOML. They are read and written by `crates/rules`
+"Conversions") and a table of energy rules (a particle runs out of energy and changes
+colour; see "Energy"). Files are TOML. They are read and written by `crates/rules`
 (`gameofme_rules::load`, `parse` and `to_toml`).
 
 This directory is also the rule library, and [`LIBRARY.md`](LIBRARY.md) is its index: one
@@ -22,7 +23,8 @@ and `NNN` is the first number from `001` to `999` not already taken for that bas
 never overwrites a file. A save whose text is larger than the load limit of 4 MiB (4,194,304
 bytes, `gameofme_rules::MAX_FILE_BYTES`) is refused by `render_numbered` and `save_numbered` and
 nothing is written, since the file could not be loaded again; only a rule set with tens of
-thousands of conversion rules is that long. The file's `name` key equals its file name without
+thousands of conversion rules is that long. A save carries the conversions and the energy
+table of the rule set, never the state of a run (no positions, colours or energies). The file's `name` key equals its file name without
 `.toml` (`saved-rules/herds-001.toml` has `name = "herds-001"`). It is an ordinary rule file:
 load it with `--rules`, or give it to the runner. `gameofme_rules::load_dir` lists the rule
 files of a directory, which is how the app reads this library.
@@ -62,7 +64,7 @@ max_speed = 200.0
 
 | Key | Required | Type | Meaning |
 |---|---|---|---|
-| `format` | yes | integer | The format version, `1` or `2`; see "Format version". |
+| `format` | yes | integer | The format version, `1`, `2` or `3`; see "Format version". |
 | `name` | yes | string | A short name for the rule set. |
 | `description` | no | string | Free text. Empty when left out. |
 | `matrix` | yes | array of arrays of numbers | The interaction weights; see below. |
@@ -80,13 +82,20 @@ max_speed = 200.0
 | `from` (in a rule) | yes | integer | The colour that is converted. |
 | `to` (in a rule) | yes | integer | The colour it becomes. |
 | `probability` (in a rule) | yes | number | The chance per step and per pair in contact, in `[0, 1]`. |
+| `gain` (in a rule) | no | number | The energy the converting particle receives. `0` when left out. Needs `format = 3`; see "Energy". |
+| `[energy]` | no | table | Energy and starvation; see "Energy". Needs `format = 3`. |
+| `energy.initial` | yes, in the table | array of numbers | Per colour: the energy a particle has when it becomes that colour. |
+| `energy.drain` | yes, in the table | array of numbers | Per colour: the energy a particle of that colour loses per second. `0` means it never starves. |
+| `energy.starve_to` | yes, in the table | array of integers | Per colour: the colour a particle of that colour becomes when its energy runs out. |
 
 Any other key or table is an error, so a typo such as `frictoin` is reported and not ignored.
-There are no defaults for the parameters, for the contact radius or for any key of a
-conversion rule: a file is a complete value.
+There are no defaults for the parameters, for the contact radius, for the four required keys
+of a conversion rule or for the three arrays of `[energy]`. The one key with a default is
+`gain`, which is `0` when left out.
 
-A number may be written as an integer (`2` for `2.0`). The colours of a conversion rule are
-the other way round: they must be integers, and `1.0` is a type error.
+A number may be written as an integer (`2` for `2.0`). The colours of a conversion rule and
+the entries of `starve_to` are the other way round: they must be integers, and `1.0` is a
+type error.
 
 ## How numbers are read
 
@@ -167,6 +176,72 @@ rules = [
 
 Written out by the code, the table has one rule per line, as above.
 
+## Energy
+
+A file with `format = 3` may have an `[energy]` table, and its conversion rules may carry a
+`gain`. Without the table no particle has energy and nothing starves, which is every rule
+set of formats 1 and 2.
+
+```toml
+# A particle of colour `by` within `radius` of one of colour `from` turns it into `to`
+# with this probability per step and per pair; `gain` is the energy the converter receives.
+[conversion]
+radius = 60.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.008, gain = 1.5 },
+]
+
+# One entry per colour. A particle loses `drain` energy per second; at zero it becomes
+# `starve_to` with that colour's `initial` energy. A colour with drain 0 never starves.
+[energy]
+initial = [3.0, 0.0, 6.0]
+drain = [1.0, 0.0, 1.0]
+starve_to = [2, 1, 1]
+```
+
+Read with colour 0 as a predator, 1 as prey and 2 as grass: a predator turns prey into
+predators and receives 1.5 for each; a predator that has not eaten for long enough becomes
+grass; grass becomes prey after a while; prey never starves.
+
+- **All three arrays are required, and each has one entry per colour**, in the order of the
+  matrix rows. Entry `c` is about colour `c`.
+- **`initial[c]` is the energy a particle has when it becomes colour `c`**, by a conversion
+  or by starving. A particle that changes colour does not keep its old energy.
+- **`drain[c]` is the energy a particle of colour `c` loses per second** of simulated time
+  (not per step). A colour with a drain of `0` never starves, whatever its energy.
+- **At zero energy or below, a particle of colour `c` becomes `starve_to[c]`**, with that
+  colour's `initial` energy. `starve_to[c]` may be `c` itself: the particle keeps its colour
+  and its energy is refilled.
+- **With a drain of 1, energy reads as seconds.** This is the convention for writing a table:
+  `initial = 3.0` with `drain = 1.0` is a particle that lasts 3 seconds without a gain, and a
+  `gain` of 1.5 is a second and a half more. A colour that only waits and then changes (the
+  grass above) is `initial` = the delay in seconds, `drain = 1.0`, and no gain.
+- **`gain` is the energy a conversion gives to the particle that converts** (`by`), not to
+  the one converted, which gets `initial` of its new colour. It is optional and `0` when left
+  out. There is no upper limit on a particle's energy.
+- **Energy has limited precision, so keep gains and initial energies small.** Energy is a
+  32-bit float (`f32`). Once a particle's energy is so large that one step's drain
+  (`drain * dt`) is below half a unit in the last place of that energy, subtracting the drain
+  no longer changes it, and the particle never starves. With `drain = 1` and the default
+  timestep of 1/60 that is any energy above 524,288; between 262,144 and 524,288 the energy
+  still falls, but at about twice the stated rate. Gains and initial energies should stay
+  far below those figures. Validation does not bound them: a value this large is accepted
+  like any other.
+- **A `gain` other than `0` needs the `[energy]` table.** A file with such a gain and no
+  table is an error, since the gain would do nothing.
+- **`initial`, `drain` and `gain` follow the rule of a parameter**: finite, not negative, not
+  subnormal. `starve_to` holds colours: integers from 0, below the number of matrix rows.
+- **At the start of a run a particle does not have the full `initial` of its colour** but a
+  fraction of it in `(0, 1]` that depends on the particle's index, so that the particles of
+  a colour do not all starve on the same step. Only the start is staggered.
+- **A table without `[conversion]` is allowed**: colours then change by starving only.
+- The table has no effect on which conversions happen: those are decided as described under
+  "Conversions", and never read the energy.
+
+Written out by the code, each array is one line, the `[energy]` table comes last, and every
+conversion rule has its `gain`, `gain = 0.0` included. A rule set without an energy table is
+written without any `gain`.
+
 ## Error messages
 
 - **Rows and columns in error messages count from 0**, like the colours. `matrix row 1,
@@ -175,31 +250,41 @@ Written out by the code, the table has one rule per line, as above.
   wrong type is reported with its line and column and the offending line. A missing key is
   named; the line shown is the start of the table it belongs in.
 - A value that is out of range is reported by its place: `matrix row R, column C` for a
-  weight, the parameter's name for a parameter, and `[conversion]:` followed by
+  weight, the parameter's name for a parameter, `[conversion]:` followed by
   `conversion radius` or `conversion rule N` (and the key, where one key is at fault) for a
-  conversion. Rules count from 0.
+  conversion, and `[energy]:` followed by `energy`, the array's name and the colour for a
+  value of the energy table. Rules count from 0.
 - A colour of a conversion rule that is negative, or too large to be an integer at all, is a
   type error with its line. Any other integer is compared with the number of colours and
   reported with its value, however large.
 - When several things are wrong, one is reported. The checks run in this order:
   1. The TOML syntax, and the `format` key being present and an integer.
-  2. The format version: anything but `1` or `2` is `unsupported format N`, whatever else is
-     in the file.
+  2. The format version: anything but `1`, `2` or `3` is `unsupported format N`, whatever
+     else is in the file.
   3. A `conversion` key in a `format = 1` file: the message says the table needs
-     `format = 2`, whatever is inside the table.
+     `format = 2`, whatever is inside the table. Then an `energy` key in a `format = 1` or
+     `format = 2` file: the message says the table needs `format = 3`.
   4. The other keys: a missing key, an unknown key or table, or a value of the wrong type.
-  5. The number of matrix rows, which must be from 1 to 256.
-  6. The matrix being square: the first row whose length is not the number of rows.
-  7. The weights, reading row by row: the first one outside `[-1, 1]`.
-  8. The parameters, in the order of the table above: the first one that is not allowed.
-  9. The order of the radii.
-  10. The contact radius on its own: finite, not negative, not subnormal.
-  11. The list of conversion rules being empty.
-  12. The conversion rules in the order of the list, and within one rule: `from` equal to
-      `to`, then the probability, then a (`by`, `from`) pair that an earlier rule has.
-  13. The colours of the conversion rules against the number of colours, in the order of the
+  5. A `gain` key in a conversion rule of a `format = 2` file, whatever its value: the
+     message says the key needs `format = 3`.
+  6. The number of matrix rows, which must be from 1 to 256.
+  7. The matrix being square: the first row whose length is not the number of rows.
+  8. The weights, reading row by row: the first one outside `[-1, 1]`.
+  9. The parameters, in the order of the table above: the first one that is not allowed.
+  10. The order of the radii.
+  11. The energy arrays `initial`, `drain` and `starve_to`, in that order, each having one
+      entry per colour.
+  12. The energy values, colour by colour, and within one colour `initial` and then `drain`.
+  13. The entries of `starve_to` against the number of colours, in order.
+  14. The contact radius on its own: finite, not negative, not subnormal.
+  15. The list of conversion rules being empty.
+  16. The conversion rules in the order of the list, and within one rule: `from` equal to
+      `to`, then the probability, then the gain, then a (`by`, `from`) pair that an earlier
+      rule has.
+  17. The colours of the conversion rules against the number of colours, in the order of the
       list, and within one rule `by`, `from`, `to`.
-  14. The contact radius being above `r_attract`.
+  18. The contact radius being above `r_attract`.
+  19. A gain other than `0` in a file without an `[energy]` table: the first such rule.
 
   The row count comes before the square check, so 257 rows of one entry each are reported as
   too many rows and not as rows that need 257 entries.
@@ -224,24 +309,35 @@ Two of the cluster metrics are easy to misread:
 
 ## Format version
 
-`format` must be the integer `1` or `2`.
+`format` must be the integer `1`, `2` or `3`.
 
 | Version | Adds |
 |---|---|
 | `1` | The name, the description, the matrix and `[params]`. |
 | `2` | The optional `[conversion]` table. |
+| `3` | The optional `[energy]` table, and the optional `gain` key of a conversion rule. |
 
 - A `format = 2` file without a `[conversion]` table is read, and is the same rule set as the
   `format = 1` file with the same keys.
 - A `[conversion]` table in a `format = 1` file is an error, and the message says that the
   `[conversion]` table needs `format = 2`. Change the `format` line to `2`.
+- A `format = 3` file need not have an `[energy]` table or any `gain`. Without them it is the
+  same rule set as the `format = 2` file with the same keys, and without `[conversion]` too,
+  the same as the `format = 1` file.
+- An `[energy]` table in a `format = 1` or `format = 2` file is an error, and the message
+  says that the `[energy]` table needs `format = 3`. A `gain` key in a conversion rule of a
+  `format = 2` file is an error in the same way, whatever its value, `0` included: the
+  message says that the `gain` key needs `format = 3`. Change the `format` line to `3`.
+  When a `format = 1` file has both tables, `[conversion]` is the one reported.
 - **A file is written in the lowest version that can express it.** `to_toml`, and so the
-  app's save, writes `format = 1` for a rule set without conversions and `format = 2` for one
-  with them (`gameofme_rules::format_of` gives the version). A rule set without conversions
-  therefore stays readable by every build, and a file read as format 2 without the table is
-  written back as format 1. `gameofme_rules::FORMAT_VERSION` is the newest version read, not
-  the version written.
-- Another integer (`0`, `3`) is rejected with `unsupported format N`. This is checked before
+  app's save, writes `format = 3` for a rule set with an energy table, `format = 2` for one
+  with conversions and no energy table, and `format = 1` for one with neither
+  (`gameofme_rules::format_of` gives the version). A rule set without conversions or energy
+  therefore stays readable by every build, and a file read as format 2 or 3 without the
+  tables is written back as format 1. A `format = 3` file without `[energy]` whose rules say
+  `gain = 0.0` is written back as format 2, without the key.
+  `gameofme_rules::FORMAT_VERSION` is the newest version read, not the version written.
+- Another integer (`0`, `4`) is rejected with `unsupported format N`. This is checked before
   the other keys, so a file in a newer format reports its version and not its first new key.
 - A value that is not an integer (`1.0`, `1.5`), a string (`"1"`), a negative integer or one
   above 4294967295 is a type error, reported with its line like any other wrong type.
@@ -251,7 +347,9 @@ Two of the cluster metrics are easy to misread:
   `format = 2` file, with or without the table, it stops with "unsupported format 2: the
   `format` key must be 1, the only version this build reads", and loads nothing from the
   file. It never reports `[conversion]` as an unknown key, because the version is checked
-  first.
+  first. A build from before format 3 reads `1` and `2`, and given a `format = 3` file it
+  stops with "unsupported format 3: the `format` key must be 1 or 2, the versions this build
+  reads". This build says "must be from 1 to 3".
 
 **Extension policy.** Unknown keys and tables are errors, so a file that uses any new key or
 table cannot be read by a build that does not know it. Therefore every addition to the

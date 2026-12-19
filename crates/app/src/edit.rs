@@ -238,12 +238,12 @@ pub fn limit_reason(rules: &RuleSet, target: Target, direction: Direction) -> Op
     held_by_contact_radius.then_some("the conversion radius")
 }
 
-/// New random weights, with everything else kept: the colour count, the parameters and the
-/// conversions.
+/// New random weights, with everything else kept: the colour count, the parameters, the
+/// conversions and the energy rules.
 ///
 /// The weights are those of
 /// `RuleSet::random(rules.colours(), *rules.params(), &mut Rng::new(rule_seed))`, so for a
-/// rule set without conversions the result equals that rule set.
+/// rule set without conversions and without energy rules the result equals that rule set.
 pub fn randomised(rules: &RuleSet, rule_seed: u64) -> Result<RuleSet, SimError> {
     let drawn = RuleSet::random(rules.colours(), *rules.params(), &mut Rng::new(rule_seed))?;
     rules.with_matrix(drawn.matrix().to_vec())
@@ -251,7 +251,7 @@ pub fn randomised(rules: &RuleSet, rule_seed: u64) -> Result<RuleSet, SimError> 
 
 #[cfg(test)]
 mod tests {
-    use gameofme_sim::{Conversion, ConversionSet};
+    use gameofme_sim::{Conversion, ConversionSet, EnergySet};
 
     use super::*;
     use crate::simulation::{SimConfig, build_simulation};
@@ -839,6 +839,7 @@ mod tests {
             from,
             to,
             probability: 0.2,
+            gain: 0.0,
         };
         let conversions =
             ConversionSet::new(radius, vec![rule(0, 1, 0), rule(1, 2, 1), rule(2, 0, 2)]).unwrap();
@@ -860,6 +861,7 @@ mod tests {
                 from: 1,
                 to: 0,
                 probability: 0.5,
+                gain: 0.0,
             };
             RuleSet::new(2, vec![0.0; 4], params)
                 .unwrap()
@@ -1083,6 +1085,129 @@ mod tests {
             assert_eq!(random.conversions(), rules.conversions());
             assert_ne!(random.matrix(), rules.matrix());
         }
+    }
+
+    // --- energy (milestone 7, stage 2) ---
+
+    /// [`converting`] with an energy table and a different gain on each rule.
+    fn with_energy(params: Params, radius: f32) -> RuleSet {
+        let energy =
+            EnergySet::new(vec![3.0, 0.0, 6.0], vec![1.0, 0.0, 0.5], vec![2, 1, 1]).unwrap();
+        let rule = |by, from, to, gain| Conversion {
+            by,
+            from,
+            to,
+            probability: 0.2,
+            gain,
+        };
+        let rules = vec![rule(0, 1, 0, 1.5), rule(1, 2, 1, 0.0), rule(2, 0, 2, 0.25)];
+        rules_with(params)
+            .with_energy(Some(energy))
+            .unwrap()
+            .with_conversions(Some(ConversionSet::new(radius, rules).unwrap()))
+            .unwrap()
+    }
+
+    /// The gains of a rule set's conversion rules, in list order.
+    fn gains(rules: &RuleSet) -> Vec<f32> {
+        let conversions = rules.conversions().unwrap();
+        conversions.rules().iter().map(|rule| rule.gain).collect()
+    }
+
+    #[test]
+    fn every_nudge_keeps_the_energy_table_and_the_gains() {
+        let rules = with_energy(params(), 20.0);
+        let energy = rules.energy().unwrap().clone();
+        assert_eq!(energy.initial(), [3.0, 0.0, 6.0]);
+        assert_eq!(energy.drain(), [1.0, 0.0, 0.5]);
+        assert_eq!(energy.starve_to(), [2, 1, 1]);
+        let mut targets: Vec<Target> = PARAMS.into_iter().map(Target::Param).collect();
+        targets.push(Target::Weight {
+            subject: 1,
+            other: 2,
+        });
+        for target in targets {
+            for direction in [Up, Down] {
+                for step in [Coarse, Fine] {
+                    let after = nudge(&rules, target, direction, step).unwrap();
+                    assert_ne!(after, rules, "{target:?} {direction:?} {step:?}");
+                    assert_eq!(after.energy(), Some(&energy), "{target:?}");
+                    assert_eq!(after.conversions(), rules.conversions(), "{target:?}");
+                    assert_eq!(gains(&after), [1.5, 0.0, 0.25], "{target:?}");
+                    // The same nudge without energy moves the same value the same way.
+                    let plain = nudge(&converting(params(), 20.0), target, direction, step);
+                    let plain = plain.unwrap();
+                    assert_eq!(after.matrix(), plain.matrix());
+                    assert_eq!(after.params(), plain.params());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn energy_changes_no_limit_and_no_reason() {
+        // The contact radius (40) is above `r_peak` (30): `r_attract` stops there with an
+        // energy table exactly as without one, for the same reason.
+        let p = Params {
+            r_peak: 30.0,
+            r_attract: 43.0,
+            ..params()
+        };
+        let target = Target::Param(ParamField::RAttract);
+        let mut rules = with_energy(p, 40.0);
+        let mut plain = converting(p, 40.0);
+        for _ in 0..4 {
+            assert_eq!(
+                limit_reason(&rules, target, Down),
+                limit_reason(&plain, target, Down)
+            );
+            rules = nudge(&rules, target, Down, Coarse).unwrap();
+            plain = nudge(&plain, target, Down, Coarse).unwrap();
+            assert_eq!(rules.params(), plain.params());
+            assert_eq!(gains(&rules), [1.5, 0.0, 0.25]);
+        }
+        assert_eq!(rules.params().r_attract, 40.0);
+        assert_eq!(
+            limit_reason(&rules, target, Down),
+            Some("the conversion radius")
+        );
+
+        // Energy without conversions has no contact radius: `r_peak` is the limit, and no
+        // limit has a reason.
+        let decay = with_energy(p, 40.0).with_conversions(None).unwrap();
+        assert!(decay.energy().is_some());
+        let mut low = decay.clone();
+        for _ in 0..4 {
+            assert_eq!(limit_reason(&low, target, Down), None);
+            low = nudge(&low, target, Down, Coarse).unwrap();
+        }
+        assert_eq!(low.params().r_attract, 30.0);
+        assert_eq!(low.energy(), decay.energy());
+    }
+
+    #[test]
+    fn randomised_keeps_the_energy_table_and_the_gains_and_draws_the_same_weights() {
+        let odd = Params {
+            friction: 0.15,
+            ..params()
+        };
+        let rules = with_energy(odd, 20.0);
+        for rule_seed in [0, 1, 8, u64::MAX] {
+            let random = randomised(&rules, rule_seed).unwrap();
+            let plain = RuleSet::random(3, odd, &mut Rng::new(rule_seed)).unwrap();
+            assert_eq!(random.matrix(), plain.matrix());
+            assert_eq!(random.params(), &odd);
+            assert_eq!(random.energy(), rules.energy());
+            assert_eq!(random.conversions(), rules.conversions());
+            assert_eq!(gains(&random), [1.5, 0.0, 0.25]);
+            assert_ne!(random.matrix(), rules.matrix());
+        }
+
+        // Energy alone is kept too.
+        let decay = rules.with_conversions(None).unwrap();
+        let random = randomised(&decay, 8).unwrap();
+        assert_eq!(random.energy(), decay.energy());
+        assert_eq!(random.conversions(), None);
     }
 
     #[test]

@@ -1061,6 +1061,7 @@ mod tests {
             from,
             to,
             probability: 0.5,
+            gain: 0.0,
         };
         let conversions =
             ConversionSet::new(30.0, vec![rule(0, 1, 0), rule(1, 2, 1), rule(2, 0, 2)]).unwrap();

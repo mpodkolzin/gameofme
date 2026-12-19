@@ -1,7 +1,22 @@
 //! The simulation: a world, a rule set, the particles, and the fixed-timestep step.
 
 use crate::rng::chance;
-use crate::{NeighbourSearch, Particles, Rng, RuleSet, SimError, SpatialGrid, Vec2, World};
+use crate::{
+    EnergySet, NeighbourSearch, Particles, Rng, RuleSet, SimError, SpatialGrid, Vec2, World,
+};
+
+/// A conversion decided in a step and not yet applied.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    /// The particle that is converted.
+    target: usize,
+    /// The colour it becomes.
+    to: u8,
+    /// The particle that converts it: the nearest converter whose draw succeeded.
+    by: usize,
+    /// The energy the rule credits to `by`. Read only under a rule set with energy rules.
+    gain: f32,
+}
 
 /// A running simulation. It owns its rule set and its timestep, so neither can vary from
 /// step to step by accident.
@@ -19,13 +34,17 @@ pub struct Simulation<N: NeighbourSearch = SpatialGrid> {
     search: N,
     /// Scratch buffer for the force sums, reused across steps.
     forces: Vec<Vec2>,
-    /// Scratch buffer for the conversions decided in a step: `(particle, new colour)`, at most
-    /// one entry per particle. Empty between steps, and never touched by a rule set without
-    /// conversions.
-    pending: Vec<(usize, u8)>,
+    /// Scratch buffer for the conversions decided in a step: at most one entry per particle,
+    /// in ascending order of the target. Empty between steps, and never touched by a rule
+    /// set without conversions.
+    pending: Vec<Pending>,
     /// The seed of the conversion draws. It is not a generator: nothing advances it.
     chance_seed: u64,
     steps: u64,
+    /// Conversions applied since construction.
+    converted: u64,
+    /// Starvations since construction.
+    starved: u64,
 }
 
 impl Simulation<SpatialGrid> {
@@ -72,6 +91,12 @@ impl<N: NeighbourSearch> Simulation<N> {
     /// is below `rules.colours()`. The timestep is checked first. Every
     /// position is passed through `world.wrap`, so positions are in range from step 0.
     ///
+    /// The energy of the particles is set from the rule set, whatever `particles` carried:
+    /// with energy rules ([`RuleSet::energy`]) each particle gets its colour's `initial`
+    /// energy times a fraction in `(0, 1]` that depends only on its index; without them
+    /// [`Particles::energy`] is empty. So particles taken from a running simulation start
+    /// again with spawn energy: resuming a run from a mid-run state is not supported.
+    ///
     /// The chance seed starts at 0; see [`Simulation::with_chance_seed`].
     pub fn with_search(
         world: World,
@@ -85,6 +110,7 @@ impl<N: NeighbourSearch> Simulation<N> {
         for position in &mut particles.positions {
             *position = world.wrap(*position);
         }
+        particles.fill_energy(rules.energy());
         Ok(Simulation {
             world,
             rules,
@@ -95,6 +121,8 @@ impl<N: NeighbourSearch> Simulation<N> {
             pending: Vec::new(),
             chance_seed: 0,
             steps: 0,
+            converted: 0,
+            starved: 0,
         })
     }
 
@@ -133,6 +161,29 @@ impl<N: NeighbourSearch> Simulation<N> {
     ///
     /// A particle whose colour no rule converts takes exactly the arithmetic of a rule set
     /// without conversions.
+    ///
+    /// With energy rules (design 07, section 12.1), three passes follow the move, in this
+    /// order. No decision above reads energy, and the passes read the colours the step
+    /// started with.
+    ///
+    /// 1. **Credit.** For each conversion decided in this step, in ascending order of the
+    ///    converted particle, the converter's energy rises by the rule's `gain`, held at
+    ///    `f32::MAX`.
+    /// 2. **Drain and starve.** Every particle that is not being converted, and whose colour
+    ///    has a positive `drain`, loses `drain * dt`. If that leaves it at zero or below, it
+    ///    takes its colour's `starve_to` colour and that colour's `initial` energy, and
+    ///    [`Simulation::starved`] rises by one.
+    /// 3. **Convert.** Each converted particle takes its new colour and that colour's
+    ///    `initial` energy, and [`Simulation::converted`] rises by one.
+    ///
+    /// So a particle that eats on its last energy survives; a conversion wins over a
+    /// starvation due in the same step, and that starvation is not counted; a particle that
+    /// starves in a step still converts others in it; and a gain credited to a particle that
+    /// is itself converted is lost. A colour with a `drain` of zero never starves.
+    ///
+    /// Without energy rules the new colours are written and nothing else happens: the step
+    /// takes the same arithmetic as before energy existed, and [`Particles::energy`] stays
+    /// empty.
     pub fn step(&mut self) {
         let params = *self.rules.params();
         let n = self.particles.len();
@@ -173,8 +224,10 @@ impl<N: NeighbourSearch> Simulation<N> {
                     sum += Vec2::new(dv.x / d, dv.y / d) * f;
                 }),
                 Some(converters) => {
-                    // The distance and new colour of the nearest converter that succeeded.
+                    // The distance and new colour of the nearest converter that succeeded,
+                    // and beside them its index and its rule's gain.
                     let mut best: Option<(f32, u8)> = None;
+                    let mut winner = (0_usize, 0.0_f32);
                     search.for_each_candidate(i, |j| {
                         assert_ascending(i, j, &mut last);
                         if j == i {
@@ -192,6 +245,7 @@ impl<N: NeighbourSearch> Simulation<N> {
                             && chance(chance_seed, step, i, j) < outcome.probability
                         {
                             best = Some((d, outcome.to));
+                            winner = (j, outcome.gain);
                         }
                         if d == 0.0 || d >= params.r_attract {
                             return;
@@ -200,7 +254,12 @@ impl<N: NeighbourSearch> Simulation<N> {
                         sum += Vec2::new(dv.x / d, dv.y / d) * f;
                     });
                     if let Some((_, to)) = best {
-                        pending.push((i, to));
+                        pending.push(Pending {
+                            target: i,
+                            to,
+                            by: winner.0,
+                            gain: winner.1,
+                        });
                     }
                 }
             }
@@ -233,10 +292,19 @@ impl<N: NeighbourSearch> Simulation<N> {
             *position = world.wrap(*position + Vec2::new(disp.x % w, disp.y % h));
         }
 
-        // 5. Conversions take effect after the move, all at once.
-        for &(i, to) in self.pending.iter() {
-            self.particles.colours[i] = to;
+        // 5. Conversions take effect after the move, all at once; with energy rules, so do
+        //    the credits and the starvations.
+        match self.rules.energy() {
+            None => {
+                for entry in self.pending.iter() {
+                    self.particles.colours[entry.target] = entry.to;
+                }
+            }
+            Some(table) => {
+                self.starved += settle_energy(&mut self.particles, &self.pending, table, dt);
+            }
         }
+        self.converted += self.pending.len() as u64;
         self.pending.clear();
 
         // 6.
@@ -258,10 +326,28 @@ impl<N: NeighbourSearch> Simulation<N> {
         &self.rules
     }
 
-    /// Replaces the rule set. Returns `ColourOutOfRange`, leaving the old rules in place,
-    /// unless every particle colour is below `rules.colours()`.
+    /// Replaces the rule set. Returns `ColourOutOfRange`, leaving the old rules and the
+    /// energies in place, unless every particle colour is below `rules.colours()`.
+    ///
+    /// What happens to the particles' energy depends on the new rules:
+    ///
+    /// - without energy rules, the energy array is emptied;
+    /// - with energy rules and an empty array (the old rules had none), it is filled as at
+    ///   the start of a run, from the colours the particles have now;
+    /// - with energy rules and a filled array, it is kept as it is, whatever the new table
+    ///   says.
+    ///
+    /// The counters ([`Simulation::converted`], [`Simulation::starved`]), the step count and
+    /// the chance seed are kept.
     pub fn set_rules(&mut self, rules: RuleSet) -> Result<(), SimError> {
         check_colours(&self.particles, &rules)?;
+        match rules.energy() {
+            None => self.particles.fill_energy(None),
+            Some(table) if self.particles.energy.is_empty() => {
+                self.particles.fill_energy(Some(table));
+            }
+            Some(_) => {}
+        }
         self.rules = rules;
         Ok(())
     }
@@ -275,6 +361,80 @@ impl<N: NeighbourSearch> Simulation<N> {
     pub fn step_count(&self) -> u64 {
         self.steps
     }
+
+    /// How many conversions have been applied since construction, with or without energy
+    /// rules. A particle converted in a step counts once, however many converters reached it.
+    pub fn converted(&self) -> u64 {
+        self.converted
+    }
+
+    /// How many starvations have happened since construction: a particle whose energy ran
+    /// out and which took its colour's `starve_to` colour, also when that is its own colour.
+    /// Always 0 under rules without energy.
+    pub fn starved(&self) -> u64 {
+        self.starved
+    }
+}
+
+/// The energy passes of a step, after the move (design 07, section 12.1): credit, drain and
+/// starve, convert. Returns the number of starvations.
+///
+/// `pending` is in ascending order of the target, and `particles.energy` has one entry per
+/// particle. Every pass either walks `pending` in order or writes a particle's own slot, so
+/// the result does not depend on the neighbour search. The colours read are those the step
+/// started with: the starve pass reads a particle's colour before writing it, and the
+/// conversions are written last.
+///
+/// Kept out of line so the step of a rule set without energy rules is the code it was.
+#[inline(never)]
+fn settle_energy(
+    particles: &mut Particles,
+    pending: &[Pending],
+    table: &EnergySet,
+    dt: f32,
+) -> u64 {
+    let (initial, drain, starve_to) = (table.initial(), table.drain(), table.starve_to());
+    let colours = &mut particles.colours;
+    let energy = &mut particles.energy;
+    debug_assert_eq!(energy.len(), colours.len());
+
+    // Credit. Several conversions by one particle add up in ascending target order. The
+    // sum of two finite values is never NaN; `min` brings an overflow back to a finite value.
+    for entry in pending {
+        let level = &mut energy[entry.by];
+        *level = (*level + entry.gain).min(f32::MAX);
+    }
+
+    // Drain and starve, skipping the particles that are being converted: a cursor over the
+    // ascending targets finds them without a lookup.
+    let mut starved = 0;
+    let mut targets = pending.iter().map(|entry| entry.target).peekable();
+    for (i, (colour, level)) in colours.iter_mut().zip(energy.iter_mut()).enumerate() {
+        if targets.peek() == Some(&i) {
+            targets.next();
+            continue;
+        }
+        let from = *colour as usize;
+        if drain[from] > 0.0 {
+            // `drain * dt` may overflow to infinity; the level is finite, so the result is
+            // then negative infinity, never NaN, and the reset below makes it finite again.
+            *level -= drain[from] * dt;
+            if *level <= 0.0 {
+                let to = starve_to[from];
+                // `to < colours <= 256`, checked when the table entered the rule set.
+                *colour = to as u8;
+                *level = initial[to];
+                starved += 1;
+            }
+        }
+    }
+
+    // Convert. The reset discards a credit the particle received above.
+    for entry in pending {
+        colours[entry.target] = entry.to;
+        energy[entry.target] = initial[entry.to as usize];
+    }
+    starved
 }
 
 /// The neighbour contract: strictly ascending, so no repeats. A search that breaks it would
@@ -919,6 +1079,7 @@ mod tests {
                 from: 1,
                 to: 0,
                 probability,
+                gain: 0.0,
             }],
         )
         .unwrap();

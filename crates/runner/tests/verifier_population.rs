@@ -590,6 +590,7 @@ fn seed_run(seed: u64, survived: bool, colours: &[(f64, u64)]) -> SeedRun {
             colours,
             min_amplitude,
             min_cycles: min_cycles as u64,
+            energy: None,
         }),
     }
 }
