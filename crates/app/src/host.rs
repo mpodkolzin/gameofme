@@ -429,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn native_host_library_is_the_ten_rule_files_in_file_name_order() {
+    fn native_host_library_is_the_eleven_rule_files_in_file_name_order() {
         let host = native_on(workspace("rules"), workspace("target/never-written"));
         let library = host.library().unwrap();
         let names: Vec<&str> = library.iter().map(|entry| entry.name.as_str()).collect();
@@ -440,6 +440,7 @@ mod tests {
                 "boil",
                 "chasers",
                 "continents",
+                "cycle",
                 "drifters",
                 "droplets",
                 "frost",
@@ -457,7 +458,7 @@ mod tests {
             assert_eq!(file, &gameofme_rules::load(&path).unwrap());
         }
         assert_eq!(
-            library[9].file.as_ref().unwrap().rules.matrix(),
+            library[10].file.as_ref().unwrap().rules.matrix(),
             &SAMPLE_MATRIX
         );
     }

@@ -7,9 +7,7 @@
 use std::error::Error as _;
 use std::path::{Path, PathBuf};
 
-use gameofme_rules::{
-    FORMAT_VERSION, MAX_FILE_BYTES, RuleFile, RuleFileError, load, parse, to_toml,
-};
+use gameofme_rules::{MAX_FILE_BYTES, RuleFile, RuleFileError, format_of, load, parse, to_toml};
 use gameofme_sim::{Params, Rng, RuleSet, SimError};
 
 const SAMPLE: &str = include_str!("../../../rules/sample.toml");
@@ -313,9 +311,12 @@ fn round_trip_for_awkward_names_and_descriptions() {
 }
 
 #[test]
-fn written_file_declares_the_current_format_and_all_six_parameters() {
-    let text = to_toml(&parse(SAMPLE).unwrap());
-    assert!(text.contains(&format!("\nformat = {FORMAT_VERSION}\n")));
+fn written_file_declares_the_format_of_its_rules_and_all_six_parameters() {
+    let file = parse(SAMPLE).unwrap();
+    let text = to_toml(&file);
+    // The version written is the lowest that can express the value, not the newest read.
+    assert_eq!(format_of(&file.rules), 1);
+    assert!(text.contains(&format!("\nformat = {}\n", format_of(&file.rules))));
     for name in PARAM_NAMES {
         assert_eq!(text.matches(&format!("\n{name} = ")).count(), 1, "{name}");
     }
@@ -361,16 +362,16 @@ fn missing_format_is_reported_by_name() {
 }
 
 #[test]
-fn format_2_is_unsupported_even_with_unknown_keys_present() {
-    let text = sample_with("format = 1\n", "format = 2\nbrand_new_key = true\n")
+fn format_3_is_unsupported_even_with_unknown_keys_present() {
+    let text = sample_with("format = 1\n", "format = 3\nbrand_new_key = true\n")
         + "\n[dynamics]\nrate = 1.0\n";
     let error = parse(&text).unwrap_err();
     assert!(
-        matches!(error, RuleFileError::UnsupportedFormat { found: 2 }),
+        matches!(error, RuleFileError::UnsupportedFormat { found: 3 }),
         "{error:?}"
     );
     let message = error.to_string();
-    assert!(message.contains("unsupported format 2"), "{message}");
+    assert!(message.contains("unsupported format 3"), "{message}");
     assert!(message.contains("`format`"), "{message}");
     assert!(!message.contains("unknown field"), "{message}");
 }
@@ -987,7 +988,7 @@ fn one_line_drops_the_snippet_and_joins_the_header_and_the_reason() {
 fn one_line_prefixes_the_path_for_every_error_that_does_not_carry_it() {
     let path = Path::new("some dir/rules.toml");
     let cases = [
-        sample_with("format = 1", "format = 2"),
+        sample_with("format = 1", "format = 3"),
         sample_with("[-0.5,  0.4,  0.7]", "[-0.5,  0.4]"),
         sample_with_rows(""),
         sample_with("friction = 2.0", "friction = -1.0"),

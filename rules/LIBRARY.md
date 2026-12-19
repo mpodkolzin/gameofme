@@ -4,15 +4,31 @@ The library is the set of rule files in this directory that each produce one nam
 and are tested to keep producing it. `sample.toml` is the format sample and is not an entry.
 The file format is described in [`README.md`](README.md).
 
-Each entry owns a **box**: a range on each of three metrics from the headless runner
-(`mean_speed`, `clustered_fraction`, `cluster_count`). The boxes are pairwise separated, so
-an entry that stays in its box is distinct from every other entry. The box is the tested
-claim. The tables of figures below are dated snapshots of runs of the tests.
+There are ten entries of two kinds:
 
-The boxes, the stability rules and the tests are in `crates/runner/tests/rule_library.rs`;
-the design is `docs/design/05-rule-library.md`.
+- **Nine static entries**, whose particles keep their colour: `frost`, `droplets`,
+  `continents`, `archipelago`, `hot-gas`, `chasers`, `herds`, `drifters` and `boil`.
+- **One dynamic entry**, [`cycle`](#cycle), whose rule file has a `[conversion]` table, so
+  its particles change colour as it runs.
+
+Each static entry owns a **box**: a range on each of three metrics from the headless runner
+(`mean_speed`, `clustered_fraction`, `cluster_count`). The boxes are pairwise separated, so
+a static entry that stays in its box is distinct from every other static entry. The box is
+the tested claim. The tables of figures below are dated snapshots of runs of the tests.
+
+The static boxes, the stability rules and the tests are in
+`crates/runner/tests/rule_library.rs`; the design is `docs/design/05-rule-library.md`.
+
+A dynamic entry is judged on how the populations of its colours move, so its box is a set of
+lower limits on three population figures (`survival_fraction`, `min_amplitude`,
+`min_cycles`). The dynamic boxes and their tests are in
+`crates/runner/tests/dynamic_library.rs`; the design is `docs/design/07-dynamic-rules.md`.
+A dynamic box is not compared with the static boxes or with another dynamic box.
 
 ## How the figures were measured
+
+This section is about the nine static entries. The figures of the dynamic entry come from
+other commands, which its own section ([`cycle`](#cycle)) names.
 
 Every figure in the per-entry tables was printed by this command, and pasted from its output:
 
@@ -67,7 +83,7 @@ How to read a table:
   taken only when either mean speed is above 3, and the count ratio only when either mean
   count is at least 5; otherwise the test prints a dash and the ratio is "not taken".
 
-An entry is stable when, in the test: every seed is inside the box in the standard, late and
+A static entry is stable when, in the test: every seed is inside the box in the standard, late and
 held-out runs; the spread of speed across seeds is at most 20% of its mean, unless the entry
 is at rest; no seed's mean speed is above 90% of the file's `max_speed`; the spawn alone has
 a clustered fraction of at most 0.05; and the drift ratios are within their limits.
@@ -297,6 +313,73 @@ About half the particles are in groups that keep forming and breaking up, in liv
   - Margin: the clustered box is 0.15 wide, and the designer reported the tuning seeds about 0.03 from each edge. Compare the `clustered_fraction` column above with the box. On the 128 seeds above the nearest seed was 0.025 from the floor and 0.024 from the ceiling.
   - **Unverified:** Turnover. The same set of trains with fraying edges would give the same figures; no metric measures cluster lifetime or membership.
 
+## cycle
+
+A dynamic entry. Three colours convert each other in a ring and their populations rise and fall in turn. No colour was lost within 20,000 steps on the seeds tried; in a much longer run a colour can be lost, and the field is then one colour for good (see "Slow extinction" below).
+
+- **File:** [`cycle.toml`](cycle.toml)
+- **Kind:** dynamic. The file is format 2 and has a `[conversion]` table.
+- **Box:** `survival_fraction` at least 0.9; on every surviving seed, `min_amplitude` at least 0.25 and `min_cycles` at least 15. The run is 1,000 particles in a 1600x900 world for 6,000 steps, with the figures taken from step 1,000 on over a record every 10 steps. The box is the `cycle` row of `DYNAMIC` in `crates/runner/tests/dynamic_library.rs`.
+- **Mechanism:**
+  - Conversion: colour 0 turns colour 1 into 0, colour 1 turns colour 2 into 1, and colour 2 turns colour 0 into 2. A conversion can happen when the two particles are within the contact radius of 60, with probability 0.02 per step and pair.
+  - Forces: each colour repels its own kind (-0.3), is drawn to the colour it converts (0.6) and is pushed from the colour that converts it (-0.3). The parameters are the defaults.
+  - The particles stay a moving gas with no clusters: on the tuning seeds `cluster_count` is 0 on every seed and the mean speed is about 18 (17.4 to 18.1 across seeds).
+
+Tuning seeds 1-20, measured on 2026-12-17 (commit `1aff8e1` with the uncommitted work of milestone 7 in the working tree; the same machine and build as above) with:
+
+```text
+cargo run -q --release -p gameofme-runner -- rules/cycle.toml --seeds 1-20 --steps 6000 --burn-in 1000 --population-every 10
+```
+
+| Figure | Seeds 1-20 |
+|---|---|
+| seeds that survived | 20 of 20 |
+| `min_amplitude`, per seed | 0.351 to 0.555 (mean 0.454) |
+| `min_cycles`, per seed | 20 to 25 |
+| `period_steps`, per colour and seed | 177 to 231 |
+| `phase` of colour 2 | 0.27 to 0.35 |
+| `phase` of colour 1 | 0.56 to 0.71 |
+
+- **Order of the peaks:** colour 2 peaks about a third of a period after colour 0, and colour 1 about two thirds: the order is 0, 2, 1. Each colour's peak is followed by the peak of the colour that converts it (2 converts 0, 1 converts 2, 0 converts 1). The verifier's runs reproduce the order: 92% of the handovers of the most numerous colour go that way.
+- **Held-out seeds 101-120** (run once on 2026-12-17, after the file and the box were settled, with `cargo test --release -p gameofme-runner --test dynamic_library -- --ignored --nocapture dynamic_entries_stay_in_their_boxes_on_held_out_seeds`): 20 of 20 survived; per-seed `min_amplitude` 0.360 to 0.570; per-seed `min_cycles` 20 to 26. Every seed is inside the box. The same test on the tuning seeds printed the survival, `min_amplitude` and `min_cycles` rows of the table above.
+- **The designer's confirmation runs** (the rule-designer's own runner calls; not printed by any test):
+  - Seeds 201-264, the box's run: 64 of 64 survived, lowest `min_amplitude` 0.318, lowest `min_cycles` 19.
+  - Seeds 301-364 at 20,000 steps: 64 of 64 survived.
+- **The verifier's fresh seeds** (the verifier's own runner calls; not printed by any test): seeds 1001-1064, the box's run: 64 of 64 survived, per-seed `min_amplitude` 0.329 to 0.709, per-seed `min_cycles` 20 to 26, and a median period of about 196 steps (171 to 236). The rounds are irregular: a noisy quasi-cycle, not a clock.
+- **Slow extinction** (the verifier's runs; not printed by any test). "No colour is lost" holds for the horizons above, 6,000 and 20,000 steps, and not for ever:
+  - At 100,000 steps on seeds 3001-3016, seed 3012 lost colour 1 at step 59,500. Within 300 steps the field was a single colour, and it stays so: with one colour left no conversion rule can act.
+  - At 300,000 steps on seeds 4001-4010 no colour was lost.
+  - That is 1 loss in about 4.6 million seed-steps. To reproduce it:
+
+    ```text
+    cargo run -q --release -p gameofme-runner -- rules/cycle.toml --seeds 3012 --steps 100000 --burn-in 1000 --population-every 20
+    ```
+
+- **What `amplitude` says, and what the 0.25 limit asserts** (the verifier's runs at the box's settings):
+  - `amplitude` is the highest share of a colour in the window minus its lowest, so it reports the largest round in the window, not the typical one. The typical peak-to-trough swing of a round is about a quarter of the particles (median 0.231); the reported `amplitude` is about double that (median 0.473).
+  - A typical peak is about 0.45 of the particles (the median); 22% of the peaks reach 0.50. The per-seed `max_share` on the tuning seeds is 0.52 to 0.76.
+  - So `min_amplitude` at least 0.25 asserts that every colour had at least one large round in the 5,000-step window. It does not assert that the rounds are typically that large.
+- **The control:** with the `[conversion]` table removed, every amplitude is exactly 0.
+- **Size matters** (the designer's and the verifier's runner calls, 6,000 steps; not printed by any test):
+  - 300 particles in an 876x493 world (the density of the box's run): 5 of 20 seeds keep all three colours (the designer's run on seeds 1-20, which the verifier confirmed). 300 particles in a 1600x900 world: 7 of 20.
+  - 2,000 particles in a 2263x1273 world (the same density), seeds 2001-2032: 32 of 32 survived, with `min_amplitude` 0.253 to 0.420 (median 0.325) against the limit of 0.25. The swing of the counts shrinks roughly with the square root of the particle count, so a larger world at this density would fail the amplitude limit.
+  - 2,000 particles in a 1600x900 world: inside the box, but a different behaviour (a period of about 65 steps, and a few clusters).
+  - So the box holds at its own settings (1,000 particles in 1600x900) only. It says nothing about a smaller or a larger run. The quick check that every `cargo test` runs uses 300 particles for 300 steps and asserts nothing about survival.
+- **What the values do** (the box's run; the all-zero matrix is the designer's run on seeds 1-20, the rest are the verifier's; not printed by any test):
+  - The oscillation does not need the forces. An all-zero matrix with the same conversion table gave 20 of 20 seeds surviving, a lowest `min_amplitude` of 0.289 and a lowest `min_cycles` of 21.
+  - The self weight (the diagonal, -0.3 in the file). With a zero self weight and the rest of the matrix unchanged, seeds 1-20 all survive inside the box (amplitude 0.418 to 0.580, cycles 15 to 21, no clusters, mean speed about 14); at 20,000 steps 1 of the 20 lost a colour, still without clusters. With a positive self weight the particles freeze into many still clusters (up to 38 clusters at +0.1 and 47 at +0.3, mean speed about 0.05) and the amplitude falls to at most 0.025 and 0.015. The colour of a cluster is not measured, so "one-coloured" clumps are not claimed.
+  - The contact radius is the only sharp lever. Radius 63 (1.05 times) gives about 1.2 times the cycles; radius 55 is on the limit of the box (cycles 15 to 19); radius 50 gives about half the cycles (11 to 15, outside the box on 31 of 32 seeds); radius 45 loses a colour on 4 of 32 seeds; radius 25, 30 and 40 give a survival of 0.55, 0.45 and 0.40. So the radius must be about 55 or more, not merely past `r_repel`.
+  - The probability is a gentler lever: 0.03 (1.5 times) gives about 1.48 times the cycles. The period falls with the radius and with the probability, much more steeply with the radius, so it is not set by their product. More of either gives faster rounds, not larger ones.
+  - In the app the contact radius cannot be edited, and `r_attract` cannot be nudged below it (60).
+  - Nothing measures spatial structure. Whether the colour change travels as fronts or happens everywhere at once is not known.
+- **Seen at the window:** not yet.
+- **What a person should look for:**
+  - The most numerous colour changing about once a second, and a full round in roughly 3 seconds (a period of about 200 steps at 60 steps a second), irregularly.
+  - The order: each colour's swell is followed by the swell of the colour that converts it. The panel lists the conversion rules as `by + from -> to`; in the line `2 + 0 -> 2` the colour written first and last converts the colour in the middle, so after that middle colour has swelled, the first one should swell next.
+  - Say whether it reads as travelling fronts or as a uniform flicker. No metric can tell the two apart.
+  - A gas in motion throughout, with no clumps.
+  - A long watch, 15 minutes or more (about 54,000 steps at 60 steps a second), may end with the whole field in a single colour that never changes again. That is the slow extinction measured above (seen once, at step 59,500 of seed 3012), not a fault of the app. `Shift+R` restarts the same seed.
+
 ## Window checklist
 
 For a person. Run each command, watch for a minute or more, and record the date and what was
@@ -316,12 +399,15 @@ the window shows the state the figures describe.
 - [ ] `cargo run -p gameofme -- 581 --rules rules/herds.toml`: the long watch. Around 110 to 120 s in, a group of about 300 forms briefly; it should break up within seconds and not swallow the rest. (The time assumes the title bar shows 60 steps a second.)
 - [ ] `cargo run -p gameofme -- 1 --rules rules/drifters.toml`: `chasers` in slow motion; do groups dissolve, or does it look like a static lattice?
 - [ ] `cargo run -p gameofme -- 1 --rules rules/boil.toml`: trains forming and breaking; is there turnover, and is it a different behaviour from `herds` (the files differ in five values, the metrics in clustered fraction only)?
+- [ ] `cargo run -p gameofme -- 1 --rules rules/cycle.toml`: the dynamic entry, not seen by anyone. The most numerous colour should change about once a second, a full round in roughly 3 seconds, and each colour's swell should be followed by the swell of the colour that converts it (the panel lists the conversion rules as `by + from -> to`); does it read as travelling fronts or as a uniform flicker? (The times assume the title bar shows 60 steps a second.)
+- [ ] The same command, left running for 15 minutes or more: the field may end in a single colour that never changes again. That is the slow extinction of the `cycle` section (measured once, at step 59,500 of another seed), not a fault of the app; record whether and when it happened.
 
 ## Targets not in the library
 
-The design named twelve targets. Nine became entries and three were rejected. Their files and
-the designers' notes are in `docs/design/05-rejected/`. The figures in this section come from
-the designers' and the orchestrator's reports and are not in the test's output. The first
+The design of the static library (`docs/design/05-rule-library.md`) named twelve targets.
+Nine became the static entries and three were rejected. Their files and the designers' notes
+are in `docs/design/05-rejected/`. The figures in this section come from the designers' and
+the orchestrator's reports and are not in the test's output. The first
 verifier pass (2026-12-13) measured the `crawlers` and `comets` figures again and they
 reproduce.
 
@@ -341,16 +427,23 @@ reproduce.
   speed was still rising between windows (by up to 2.3 times) as its bodies merged. Every
   other family that cleared the bar in one window was frozen, a steady train or at rest in a
   later one, and a dying run keeps a high ratio because its mean shrinks with its spread. So
-  oscillation cannot be certified without a metric computed from the time series, which the
-  runner's report does not keep.
+  an oscillation of speed or clustering cannot be certified without a metric computed from
+  their time series, which the runner's report does not keep. (That was written for the
+  static library and is still true of speed and clustering. Since milestone 7 the runner
+  keeps a time series of the colour counts on request, and the dynamic entry `cycle`
+  oscillates in those; it is a different thing from this target, whose particles keep their
+  colour.)
 
 ## What the metrics cannot see
 
-The boxes use three numbers. These are the things the designers needed and could not measure,
-and they are why every entry still needs a person at the window:
+The static boxes use three numbers. These are the things the designers needed and could not
+measure, and they are why every entry still needs a person at the window. The dynamic entry
+adds one more, where the colours are, which is in the first item:
 
 - **Colour.** The colour composition of a cluster, or how segregated the colours are. "Mixed",
-  "land only" and "side by side in bands" are all unverified for this reason.
+  "land only" and "side by side in bands" are all unverified for this reason. For `cycle`,
+  the population figures count each colour and do not say where it is, so travelling fronts
+  and a change everywhere at once read the same.
 - **Direction of motion.** Whether neighbours move the same way (velocity alignment), the
   velocity of a cluster's centre of mass, and whether a heading persists. Pursuit against
   jitter, and travelling against vibrating in place, cannot be told apart.
@@ -361,7 +454,9 @@ and they are why every entry still needs a person at the window:
 - **The distribution of speed.** A percentile of particle speed, or the fraction of particles
   at `max_speed`. The mean alone cannot tell a few moving particles from everything creeping,
   or show how much of a fast entry sits on the cap.
-- **Anything computed from the time series.** A period, an autocorrelation, a trend. The
-  late / standard ratio is the only such figure the test has.
+- **Anything computed from the time series of speed or clustering.** A period, an
+  autocorrelation, a trend. The late / standard ratio is the only such figure the static
+  test has. (The population figures of a dynamic entry are computed from a time series, of
+  the colour counts only.)
 - **The difference between `frost` and the spawn.** Both read zero clusters; a measure of how
   regular the spacing is would separate them.

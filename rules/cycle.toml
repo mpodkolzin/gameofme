@@ -1,0 +1,52 @@
+# gameofme rule file. Format reference: rules/README.md
+format = 2
+name = "cycle"
+description = """
+Three colours that convert each other in a ring. The three colour counts rise and fall in
+turn: a colour's peak is typically about 45% of the particles, the colour that converts it
+peaks next, then the third, and a round takes about 200 steps, irregularly (measured at
+1,000 particles in a 1600x900 world). No colour was lost in runs of 6,000 and 20,000 steps,
+but a colour can be lost in a very long run (seen once, at about 60,000 steps), and the
+field is then one colour for good.
+Each colour is pushed away by its own kind, drawn to the colour it converts and pushed away
+by the colour that converts it; the particles stay a moving gas with no clusters. Contact
+reaches to 60, well past the repulsion radius, and converts rarely (2% per step and pair).
+"""
+
+# matrix[subject][other]: the force on a particle of colour `subject` (the row)
+# from a neighbour of colour `other` (the column). Positive attracts. Range [-1, 1].
+# Row i: -0.3 to itself, 0.6 to the colour it converts (0 -> 1, 1 -> 2, 2 -> 0),
+# -0.3 to the colour that converts it.
+# The self weight (the diagonal), measured at 1,000 particles in a 1600x900 world on seeds
+# 1-20: a positive one (+0.1, +0.3) freezes the particles into many still clusters and the
+# counts stop changing (amplitude at most 0.025). A zero one still cycles over 6,000 steps,
+# with fewer rounds (15 to 21, against 20 to 25 here) and slower particles; over 20,000
+# steps it lost a colour on 1 of the 20 seeds.
+matrix = [
+    [-0.3,  0.6, -0.3],
+    [-0.3, -0.3,  0.6],
+    [ 0.6, -0.3, -0.3],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+# A particle of colour `by` within `radius` of one of colour `from` turns it into `to`
+# with this probability per step and per pair; 1.0 is certain.
+# Measured: a larger radius and a larger probability each shorten the round and do not
+# enlarge it, the radius much more steeply. Probability 0.03 gives about 1.5 times the
+# rounds, radius 63 about 1.2 times, radius 50 about half. Below a radius of about 55 the
+# rounds are too few for the library's box (radius 50) or a colour is lost (radius 45: on 4
+# of 32 seeds; radius 25 to 40: on about half the seeds).
+[conversion]
+radius = 60.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.02 },
+    { by = 1, from = 2, to = 1, probability = 0.02 },
+    { by = 2, from = 0, to = 2, probability = 0.02 },
+]

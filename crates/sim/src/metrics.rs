@@ -8,7 +8,7 @@
 //!   the metrics add no platform-dependent operation to the core.
 //! - Every value is 0 when there are no particles, and no value is ever NaN.
 
-use crate::{NeighbourSearch, Params, Simulation, SpatialGrid};
+use crate::{NeighbourSearch, Params, Particles, Simulation, SpatialGrid};
 
 /// How clusters are defined for [`measure`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -177,6 +177,23 @@ pub fn size_histogram(component_sizes: &[u32], particles: usize) -> Vec<u32> {
     bins
 }
 
+/// Counts the particles of each colour: entry `c` is the number of particles whose colour
+/// index is `c`. One pass over the particles.
+///
+/// The length is always `colours`, so a colour with no particles has a 0 and the counts of
+/// different states of one run line up. A particle whose colour index is `colours` or above
+/// is not counted; particles held by a [`Simulation`] with `colours` colours have none, so
+/// there the counts sum to the particle count.
+pub fn colour_counts(particles: &Particles, colours: usize) -> Vec<u32> {
+    let mut counts = vec![0u32; colours];
+    for &colour in particles.colours() {
+        if let Some(count) = counts.get_mut(usize::from(colour)) {
+            *count += 1;
+        }
+    }
+    counts
+}
+
 /// The size of every connected component under "toroidal distance below `link_radius`",
 /// largest first. The simulation must hold between 1 and `u32::MAX` particles.
 fn component_sizes<N: NeighbourSearch>(sim: &Simulation<N>, link_radius: f32) -> Vec<u32> {
@@ -246,6 +263,53 @@ mod tests {
     use crate::{AllPairs, Particles, Rng, RuleSet, Vec2, World};
 
     const DT: f32 = 1.0 / 60.0;
+
+    /// Particles at rest at the origin with these colour indices.
+    fn coloured(colours: &[u8]) -> Particles {
+        let zeros = vec![Vec2::new(0.0, 0.0); colours.len()];
+        Particles::new(zeros.clone(), zeros, colours.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn colour_counts_of_no_particles_are_all_zero() {
+        assert_eq!(colour_counts(&Particles::default(), 3), vec![0, 0, 0]);
+        assert_eq!(colour_counts(&Particles::default(), 0), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn colour_counts_of_one_colour_is_the_particle_count() {
+        assert_eq!(colour_counts(&coloured(&[0, 0, 0, 0]), 1), vec![4]);
+    }
+
+    #[test]
+    fn colour_counts_keep_a_zero_for_a_colour_with_no_particles() {
+        // Colour 1 and colour 4 have no particles; the order of the particles does not matter.
+        let particles = coloured(&[3, 0, 2, 0, 3, 3]);
+        let counts = colour_counts(&particles, 5);
+        assert_eq!(counts, vec![2, 0, 1, 3, 0]);
+        assert_eq!(counts.iter().sum::<u32>() as usize, particles.len());
+    }
+
+    #[test]
+    fn colour_counts_leave_out_a_colour_index_at_or_above_the_count() {
+        assert_eq!(colour_counts(&coloured(&[0, 1, 2, 255, 1]), 2), vec![1, 2]);
+        assert_eq!(colour_counts(&coloured(&[0, 1]), 0), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn colour_counts_of_a_spawn_sum_to_the_particle_count_and_do_not_change_with_steps() {
+        let world = World::new(400.0, 300.0).unwrap();
+        let rules = RuleSet::random(4, Params::default(), &mut Rng::new(5)).unwrap();
+        let mut sim = Simulation::from_seed(world, rules, 500, DT, 9).unwrap();
+        let before = colour_counts(sim.particles(), 4);
+        assert_eq!(before.len(), 4);
+        assert_eq!(before.iter().sum::<u32>(), 500);
+        assert!(before.iter().all(|&count| count > 0), "{before:?}");
+        for _ in 0..20 {
+            sim.step();
+        }
+        assert_eq!(colour_counts(sim.particles(), 4), before);
+    }
 
     /// A simulation at step 0 holding exactly these particles, one colour, no forces.
     fn state_with(

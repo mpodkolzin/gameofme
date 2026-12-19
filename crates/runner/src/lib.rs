@@ -33,6 +33,7 @@
 //! ```
 
 pub mod cli;
+pub mod population;
 
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,9 +41,12 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use gameofme_sim::{
-    Metrics, MetricsConfig, RuleSet, SimError, Simulation, World, measure, size_histogram,
+    Metrics, MetricsConfig, RuleSet, SimError, Simulation, World, colour_counts, measure,
+    size_histogram,
 };
 use serde::Serialize;
+
+use population::{ColourFigures, PopulationSummary};
 
 /// The largest particle count [`run`] accepts.
 ///
@@ -61,6 +65,10 @@ pub const MAX_SEEDS: usize = 1_000;
 
 /// The largest number of samples taken per seed.
 pub const MAX_SAMPLES: u64 = 10_000;
+
+/// The largest number of population records per seed; see
+/// [`RunSettings::population_every`].
+pub const MAX_POPULATION_RECORDS: u64 = 100_000;
 
 /// The value of the `schema` key in the JSON. It changes only when a key is removed or
 /// changes meaning; consumers must ignore keys they do not know.
@@ -103,6 +111,13 @@ pub struct RunSettings {
     /// a run takes and nothing else. Default: one per seed, up to the available cores, so
     /// several threads per call; a caller that already runs calls in parallel should set 1.
     pub jobs: usize,
+    /// Steps between records of the per-colour particle counts, or `None` for no records.
+    /// When set, a record is taken at steps 0, N, 2N and so on up to `steps`, whatever
+    /// `burn_in` and `sample_every` are, and each run reports them as
+    /// [`SeedRun::population`]. At least 1, and at most [`MAX_POPULATION_RECORDS`] records
+    /// per seed. Default `None`, which leaves the report and its JSON as they are without
+    /// this setting.
+    pub population_every: Option<u64>,
 }
 
 impl RunSettings {
@@ -128,11 +143,12 @@ impl RunSettings {
             seeds,
             metrics,
             jobs,
+            population_every: None,
         }
     }
 
     /// Checks every setting and returns the first failure, in the order: world, particles,
-    /// timestep, steps, burn-in, sampling, seeds, link radius, jobs.
+    /// timestep, steps, burn-in, sampling, seeds, link radius, jobs, population records.
     pub fn validate(&self) -> Result<(), RunError> {
         let invalid = |setting: Setting, message: String| -> Result<(), RunError> {
             Err(RunError::InvalidSetting { setting, message })
@@ -222,7 +238,50 @@ impl RunSettings {
         if self.jobs == 0 {
             return invalid(Setting::Jobs, "jobs is 0; it must be at least 1".to_owned());
         }
+        if let Some(every) = self.population_every {
+            if every == 0 {
+                return invalid(
+                    Setting::PopulationEvery,
+                    "population_every is 0; it must be at least 1".to_owned(),
+                );
+            }
+            let records = self.population_record_count();
+            if records > MAX_POPULATION_RECORDS {
+                return invalid(
+                    Setting::PopulationEvery,
+                    format!(
+                        "steps {} and population_every {every} give {records} population \
+                         records; at most {MAX_POPULATION_RECORDS} are allowed, so raise \
+                         population_every",
+                        self.steps
+                    ),
+                );
+            }
+        }
         Ok(())
+    }
+
+    /// The step counts at which the per-colour counts are recorded, in increasing order:
+    /// 0, N, 2N and so on up to `steps`, where N is
+    /// [`population_every`](Self::population_every). The first entry is always 0, the spawn;
+    /// the last is `steps` only when `steps` is a multiple of N.
+    ///
+    /// Empty when `population_every` is `None`, or 0, which
+    /// [`validate`](RunSettings::validate) rejects. The length is not capped here.
+    pub fn population_steps(&self) -> Vec<u64> {
+        match self.population_every {
+            Some(every) if every > 0 => (0..=self.steps / every).map(|k| k * every).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The number of population records per seed; the length of
+    /// [`population_steps`](Self::population_steps) without building it.
+    fn population_record_count(&self) -> u64 {
+        match self.population_every {
+            Some(every) if every > 0 => (self.steps / every).saturating_add(1),
+            _ => 0,
+        }
     }
 
     /// The step counts after which a sample is taken, in increasing order: every `s` in
@@ -285,6 +344,8 @@ pub enum Setting {
     LinkRadius,
     /// [`RunSettings::jobs`].
     Jobs,
+    /// [`RunSettings::population_every`], or the number of records it leads to.
+    PopulationEvery,
 }
 
 /// Why a run did not produce a report.
@@ -381,6 +442,33 @@ pub struct SeedMetrics {
     pub mean_cluster_size: Series,
 }
 
+/// The number of particles of each colour over one seed's run, recorded every
+/// [`every`](Population::every) steps from step 0, and the figures the [`population`] module
+/// derives from them. See [`RunSettings::population_every`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Population {
+    /// Steps between records: record `k` is the state after `k * every` steps, and record 0
+    /// is the spawn.
+    pub every: u64,
+    /// One series per colour, in colour order: `counts[c][k]` is the number of particles of
+    /// colour `c` at record `k`. Every series has one entry per record, and the entries of
+    /// one record sum to the particle count.
+    pub counts: Vec<Vec<u32>>,
+    /// Whether every colour present at step 0 is present at the last record; see
+    /// [`population::survived`].
+    pub survived: bool,
+    /// The figures of each colour, in colour order, over the records at a step of at least
+    /// [`RunSettings::burn_in`]; see [`population::figures`].
+    pub colours: Vec<ColourFigures>,
+    /// The smallest [`amplitude`](ColourFigures::amplitude) among the participating colours
+    /// (see [`population::seed_minimums`]); 0 when there are none. This is the seed's entry
+    /// in [`PopulationSummary::min_amplitude`].
+    pub min_amplitude: f64,
+    /// The smallest [`cycles`](ColourFigures::cycles) among the participating colours; 0
+    /// when there are none. This is the seed's entry in [`PopulationSummary::min_cycles`].
+    pub min_cycles: u64,
+}
+
 /// One seed's result.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SeedRun {
@@ -390,6 +478,10 @@ pub struct SeedRun {
     pub metrics: SeedMetrics,
     /// The mean count per bin over this seed's samples.
     pub cluster_size_histogram: Histogram,
+    /// The per-colour counts over the run; `None`, and absent from the JSON, unless
+    /// [`RunSettings::population_every`] is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub population: Option<Population>,
 }
 
 /// The six metrics across seeds, and the histogram averaged over seeds.
@@ -409,6 +501,10 @@ pub struct Summary {
     pub mean_cluster_size: Spread,
     /// The mean over seeds of each seed's mean count per bin.
     pub cluster_size_histogram: Histogram,
+    /// The population figures across seeds; `None`, and absent from the JSON, unless
+    /// [`RunSettings::population_every`] is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub population: Option<PopulationSummary>,
 }
 
 /// The settings a report was measured under, as echoed in the JSON. `jobs` is left out
@@ -504,6 +600,13 @@ impl Report {
 ///   samples, and the final state's value.
 /// - Across seeds, per metric: the same statistics of the per-seed means.
 /// - Histogram: the mean count per bin over a seed's samples, then the mean over seeds.
+/// - Population, only when [`RunSettings::population_every`] is set: per seed, the number of
+///   particles of each colour at the step counts in [`RunSettings::population_steps`], and
+///   the figures of [`population::figures`] over the records at a step of at least
+///   `burn_in`, with the seed's smallest amplitude and cycle count among the participating
+///   colours. Across seeds, [`population::summarise`]: the fraction of seeds that kept
+///   every colour, and the spread of those two per-seed minimums. The participating
+///   colours are [`RuleSet::participating_colours`].
 ///
 /// Means are a sum in index order divided by the count, and deviations a second pass over
 /// the squared differences, so one sample or one seed gives a deviation of exactly 0.
@@ -527,7 +630,8 @@ impl Report {
 /// A step costs roughly the square of the particle count at a fixed world size, because the
 /// number of neighbours of each particle grows with the density. Measured in a 1600x900
 /// world: about 12.5 s per step at 100,000 particles, against a millisecond or two at 1,000.
-/// The caps ([`MAX_PARTICLES`], [`MAX_STEPS`], [`MAX_SEEDS`], [`MAX_SAMPLES`]) bound each
+/// The caps ([`MAX_PARTICLES`], [`MAX_STEPS`], [`MAX_SEEDS`], [`MAX_SAMPLES`],
+/// [`MAX_POPULATION_RECORDS`]) bound each
 /// setting separately, not the total work, so settings well inside them can still take days.
 ///
 /// A sample costs about one step when the link radius is small against the world, and an
@@ -542,6 +646,8 @@ pub fn run(rules: &RuleSet, settings: &RunSettings) -> Result<Report, RunError> 
         }
     })?;
     let sample_steps = settings.sample_steps();
+    // One set for the per-seed minimums and for the summary built from them.
+    let participating = participating_colours(rules);
 
     // One slot per seed. A worker takes the next free index and writes only that slot, so
     // the order of the results is the order of the seeds whatever the scheduling.
@@ -554,7 +660,7 @@ pub fn run(rules: &RuleSet, settings: &RunSettings) -> Result<Report, RunError> 
             let Some(&seed) = settings.seeds.get(index) else {
                 break;
             };
-            let result = run_seed(rules, settings, world, &sample_steps, seed);
+            let result = run_seed(rules, settings, world, &sample_steps, &participating, seed);
             *slots[index].lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
         }
     };
@@ -593,7 +699,7 @@ pub fn run(rules: &RuleSet, settings: &RunSettings) -> Result<Report, RunError> 
             min_cluster_size: settings.metrics.min_cluster_size,
             seeds: settings.seeds.clone(),
         },
-        summary: summarise(&runs),
+        summary: summarise(&runs, &participating),
         runs,
     })
 }
@@ -613,12 +719,15 @@ fn values(metrics: &Metrics) -> [f64; METRICS] {
     ]
 }
 
-/// Runs one seed: spawn, step, sample at `sample_steps` (increasing, not empty).
+/// Runs one seed: spawn, step, sample at `sample_steps` (increasing, not empty, ending at
+/// `settings.steps`), and record the per-colour counts when the settings ask for them.
+/// `participating` is the set of colours for the population's two minimums.
 fn run_seed(
     rules: &RuleSet,
     settings: &RunSettings,
     world: World,
     sample_steps: &[u64],
+    participating: &[usize],
     seed: u64,
 ) -> Result<SeedRun, SimError> {
     let mut sim =
@@ -627,9 +736,38 @@ fn run_seed(
     let mut samples: [Vec<f64>; METRICS] =
         std::array::from_fn(|_| Vec::with_capacity(sample_steps.len()));
     let mut bin_totals: Vec<u64> = Vec::new();
+    let mut population = settings.population_every.map(|every| {
+        let records = settings.population_record_count() as usize;
+        Population {
+            every,
+            // Built one by one: cloning an empty vector would not keep its reservation.
+            counts: (0..rules.colours())
+                .map(|_| Vec::with_capacity(records))
+                .collect(),
+            // The rest is filled in from the whole series once the run is over.
+            survived: true,
+            colours: Vec::new(),
+            min_amplitude: 0.0,
+            min_cycles: 0,
+        }
+    });
+    // Reading the counts does not touch the simulation, so the state and the samples are the
+    // same with and without records.
+    let record = |sim: &Simulation, population: &mut Option<Population>| {
+        if let Some(population) = population
+            && sim.step_count() % population.every == 0
+        {
+            let counts = colour_counts(sim.particles(), population.counts.len());
+            for (series, count) in population.counts.iter_mut().zip(counts) {
+                series.push(count);
+            }
+        }
+    };
+    record(&sim, &mut population);
     for (index, &at) in sample_steps.iter().enumerate() {
         while sim.step_count() < at {
             sim.step();
+            record(&sim, &mut population);
         }
         let metrics = measure(&sim, &settings.metrics);
         for (series, value) in samples.iter_mut().zip(values(&metrics)) {
@@ -643,6 +781,17 @@ fn run_seed(
         for (total, count) in bin_totals.iter_mut().zip(bins) {
             *total += u64::from(count);
         }
+    }
+
+    if let Some(population) = &mut population {
+        let figures = population::figures(&population.counts, population.every, settings.burn_in);
+        let (min_amplitude, min_cycles) =
+            population::seed_minimums(&figures.colours, participating);
+        population.survived = figures.survived;
+        population.colours = figures.colours;
+        population.min_amplitude = min_amplitude;
+        // A minimum of whole cycle counts, far below 2^53: the conversion back is exact.
+        population.min_cycles = min_cycles as u64;
     }
 
     let count = sample_steps.len() as f64;
@@ -674,6 +823,7 @@ fn run_seed(
                 .map(|&total| total as f64 / count)
                 .collect(),
         },
+        population,
     })
 }
 
@@ -684,7 +834,7 @@ fn bin_minimums(bins: usize) -> Vec<u64> {
 
 /// Mean, population standard deviation, minimum and maximum, in two passes. All zeros for
 /// no values.
-fn spread(values: &[f64]) -> Spread {
+pub(crate) fn spread(values: &[f64]) -> Spread {
     let Some(&first) = values.first() else {
         return Spread {
             mean: 0.0,
@@ -710,8 +860,17 @@ fn spread(values: &[f64]) -> Spread {
     }
 }
 
-/// Each metric across seeds, from the per-seed means, and the histogram averaged over seeds.
-fn summarise(runs: &[SeedRun]) -> Summary {
+/// The colours whose populations a rule set's dynamics act on, for
+/// [`population::seed_minimums`]: [`RuleSet::participating_colours`], the colours named as
+/// `from` or `to` in a conversion rule, and every colour when there are none.
+fn participating_colours(rules: &RuleSet) -> Vec<usize> {
+    rules.participating_colours()
+}
+
+/// Each metric across seeds, from the per-seed means, the histogram averaged over seeds, and
+/// the population figures when the runs have them. `participating` is the set of colours for
+/// [`population::summarise`].
+fn summarise(runs: &[SeedRun], participating: &[usize]) -> Summary {
     let across = |pick: fn(&SeedMetrics) -> &Series| -> Spread {
         let means: Vec<f64> = runs.iter().map(|run| pick(&run.metrics).mean).collect();
         spread(&means)
@@ -740,5 +899,6 @@ fn summarise(runs: &[SeedRun]) -> Summary {
             bin_min: bin_minimums(bins),
             mean_count,
         },
+        population: population::summarise(runs, participating),
     }
 }

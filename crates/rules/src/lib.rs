@@ -1,14 +1,20 @@
 //! Rule files: reading and writing a [`RuleSet`] as TOML.
 //!
 //! A rule file holds a format version, a name, an optional description, the interaction
-//! matrix and all six parameters. The format reference is `rules/README.md` at the repository
-//! root.
+//! matrix and all six parameters, and from format 2 an optional `[conversion]` table: a
+//! contact radius and a list of conversion rules. The format reference is `rules/README.md`
+//! at the repository root.
+//!
+//! [`parse`] reads formats 1 and 2. [`to_toml`] writes the lowest version that can express
+//! the value ([`format_of`]): 1 for a rule set without conversions, 2 for one with them.
 //!
 //! This crate checks only the file's shape: that it is TOML with exactly the expected keys,
-//! that the format version is one it reads, and that the matrix is square (after the core's
-//! limit on the number of rows, so the advice in the "not square" message can be followed). Every rule about
-//! the values themselves (weights in `[-1, 1]`, ordered radii and so on) is checked by
-//! [`RuleSet::new`] in the core, so the two cannot drift apart.
+//! that the format version is one it reads and allows the tables used, and that the matrix is
+//! square (after the core's limit on the number of rows, so the advice in the "not square"
+//! message can be followed). Every rule about the values themselves (weights in `[-1, 1]`,
+//! ordered radii, probabilities in `[0, 1]` and so on) is checked by [`RuleSet::new`],
+//! [`ConversionSet::new`] and [`RuleSet::with_conversions`] in the core, so the two cannot
+//! drift apart.
 //!
 //! # Example
 //!
@@ -41,16 +47,44 @@ use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use gameofme_sim::{Params, RuleSet, SimError};
+use gameofme_sim::{Conversion, ConversionSet, Params, RuleSet, SimError};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde::de::value::MapAccessDeserializer;
 
-/// The value of the `format` key this crate reads and writes.
-pub const FORMAT_VERSION: u32 = 1;
+/// The newest value of the `format` key this crate reads. Every version from 1 up to it is
+/// read. It is not the version [`to_toml`] writes: that is [`format_of`] the rule set.
+pub const FORMAT_VERSION: u32 = 2;
 
-/// The largest file [`load`] reads. A 256-colour matrix written by [`to_toml`] is well under
-/// a megabyte.
+/// The oldest value of the `format` key this crate reads.
+const OLDEST_FORMAT_VERSION: u32 = 1;
+
+/// The first format version that has the `[conversion]` table.
+const CONVERSION_FORMAT_VERSION: u32 = 2;
+
+/// The version [`to_toml`] writes for this rule set: the lowest one that can express it.
+///
+/// It is 1 for a rule set without conversions, so such a file stays readable by a build
+/// that knows only format 1, and 2 for a rule set with conversions.
+pub fn format_of(rules: &RuleSet) -> u32 {
+    if rules.conversions().is_some() {
+        CONVERSION_FORMAT_VERSION
+    } else {
+        OLDEST_FORMAT_VERSION
+    }
+}
+
+/// The largest file [`load`] reads, and the largest text [`render_numbered`] (and so
+/// [`save_numbered`]) gives out.
+///
+/// A 256-colour matrix written by [`to_toml`] is well under a megabyte, but the conversions
+/// can take a rule file over the limit: the full table for 256 colours (65,536 rules) is
+/// 4,112,023 bytes with a probability of `0.5`, just under the limit, and 4,570,775 bytes
+/// with nine-digit probabilities, over it. [`to_toml`] itself has no limit, so its text for
+/// such a rule set can be longer than [`load`] reads.
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A rule set with the name and description its file gives it.
@@ -60,7 +94,8 @@ pub struct RuleFile {
     pub name: String,
     /// The `description` key; empty when the file has none.
     pub description: String,
-    /// The matrix and parameters, already validated by the core.
+    /// The matrix, the parameters and the conversions if the file has any, already
+    /// validated by the core.
     pub rules: RuleSet,
 }
 
@@ -84,8 +119,17 @@ pub enum RuleFileError {
     /// The text is not TOML, or does not have the expected keys and types. Holds the `toml`
     /// crate's message, which gives the line, the column and the offending source line.
     Syntax(String),
-    /// The `format` key is not [`FORMAT_VERSION`].
+    /// The `format` key is not a version this build reads (1 to [`FORMAT_VERSION`]).
     UnsupportedFormat {
+        /// The version the file declares.
+        found: u32,
+    },
+    /// The file has a table that its declared format version does not have.
+    TableNeedsFormat {
+        /// The table's name, without brackets.
+        table: &'static str,
+        /// The first format version that has the table.
+        needs: u32,
         /// The version the file declares.
         found: u32,
     },
@@ -117,8 +161,17 @@ impl fmt::Display for RuleFileError {
             RuleFileError::Syntax(message) => f.write_str(message),
             RuleFileError::UnsupportedFormat { found } => write!(
                 f,
-                "unsupported format {found}: the `format` key must be {FORMAT_VERSION}, the \
-                 only version this build reads"
+                "unsupported format {found}: the `format` key must be \
+                 {OLDEST_FORMAT_VERSION} or {FORMAT_VERSION}, the versions this build reads"
+            ),
+            RuleFileError::TableNeedsFormat {
+                table,
+                needs,
+                found,
+            } => write!(
+                f,
+                "the [{table}] table needs `format = {needs}`, and this file declares \
+                 `format = {found}`; change the `format` key to {needs}"
             ),
             RuleFileError::MatrixNotSquare { row, len, colours } => write!(
                 f,
@@ -138,6 +191,16 @@ impl fmt::Display for RuleFileError {
                 SimError::InvalidParam { .. } | SimError::UnorderedRadii { .. } => {
                     write!(f, "[params]: {error}")
                 }
+                SimError::NoConversions => write!(
+                    f,
+                    "[conversion]: {error}; give `rules` at least one rule, or leave the \
+                     table out"
+                ),
+                SimError::InvalidContactRadius { .. }
+                | SimError::ConversionColourOutOfRange { .. }
+                | SimError::ConversionWithoutEffect { .. }
+                | SimError::InvalidProbability { .. }
+                | SimError::DuplicateConversion { .. } => write!(f, "[conversion]: {error}"),
                 other => write!(f, "{other}"),
             },
         }
@@ -207,9 +270,14 @@ impl From<SimError> for RuleFileError {
 
 /// Read first, with unknown keys allowed, so that a file in a later format reports its
 /// version instead of whichever new key the strict pass meets first.
+///
+/// Whether a `conversion` key is present is read here too, whatever its value, so that a
+/// format 1 file with the table is told about the version before anything inside the table.
 #[derive(Deserialize)]
 struct Probe {
     format: u32,
+    #[serde(default)]
+    conversion: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -223,6 +291,8 @@ struct Raw {
     description: String,
     matrix: Vec<Vec<f32>>,
     params: RawParams,
+    /// Only in a file of format 2 or later; [`Probe`] has refused it in an older one.
+    conversion: Option<TableOnly<RawConversion>>,
 }
 
 /// All six are required: a rule file has no hidden defaults.
@@ -237,6 +307,56 @@ struct RawParams {
     max_speed: f32,
 }
 
+/// Both keys are required, like the parameters.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConversion {
+    radius: f32,
+    rules: Vec<TableOnly<RawRule>>,
+}
+
+/// All four keys are required. The colours are read as `usize`, which is what the core takes:
+/// a negative integer or one too large for a `usize` is a type error with its line, and any
+/// other value reaches the core, which compares it with the colour count.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRule {
+    by: usize,
+    from: usize,
+    to: usize,
+    probability: f32,
+}
+
+/// A value that must be written as a table with named keys.
+///
+/// A derived struct also reads from an array, taking the entries as its fields in order, so
+/// `[1, 2, 1, 0.2]` would load as a conversion rule. Which entry is `by` and which is `from`
+/// is not something a reader of the file can see, so an array is refused here.
+struct TableOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for TableOnly<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+            type Value = TableOnly<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a table")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(TableOnly)
+            }
+        }
+
+        deserializer.deserialize_map(Visitor(PhantomData))
+    }
+}
+
 fn syntax(error: toml::de::Error) -> RuleFileError {
     RuleFileError::Syntax(error.to_string().trim_end().to_owned())
 }
@@ -244,16 +364,28 @@ fn syntax(error: toml::de::Error) -> RuleFileError {
 /// Parses the text of a rule file.
 ///
 /// The checks run in this order and the first failure is returned: TOML syntax and the
-/// `format` key, the format version, the remaining keys and their types, the number of
-/// matrix rows (1 to 256, one per colour), the matrix being square, then the values in the
-/// order of [`RuleSet::new`].
+/// `format` key, the format version (1 to [`FORMAT_VERSION`]), a `[conversion]` table in a
+/// format 1 file, the remaining keys and their types, the number of matrix rows (1 to 256,
+/// one per colour), the matrix being square, the weights and parameters in the order of
+/// [`RuleSet::new`], then the conversions in the order of [`ConversionSet::new`] followed by
+/// that of [`RuleSet::with_conversions`].
+///
+/// A file of format 2 need not have a `[conversion]` table; it then gives the same value as
+/// the format 1 file with the same keys.
 ///
 /// A number written as an integer is accepted wherever a number is expected. Numbers are read
-/// as `f64` and narrowed to `f32`.
+/// as `f64` and narrowed to `f32`. The colours of a conversion rule must be integers.
 pub fn parse(text: &str) -> Result<RuleFile, RuleFileError> {
     let probe: Probe = toml::from_str(text).map_err(syntax)?;
-    if probe.format != FORMAT_VERSION {
+    if !(OLDEST_FORMAT_VERSION..=FORMAT_VERSION).contains(&probe.format) {
         return Err(RuleFileError::UnsupportedFormat {
+            found: probe.format,
+        });
+    }
+    if probe.conversion.is_some() && probe.format < CONVERSION_FORMAT_VERSION {
+        return Err(RuleFileError::TableNeedsFormat {
+            table: "conversion",
+            needs: CONVERSION_FORMAT_VERSION,
             found: probe.format,
         });
     }
@@ -288,7 +420,21 @@ pub fn parse(text: &str) -> Result<RuleFile, RuleFileError> {
         friction: raw.params.friction,
         max_speed: raw.params.max_speed,
     };
-    let rules = RuleSet::new(colours, matrix, params)?;
+    let mut rules = RuleSet::new(colours, matrix, params)?;
+    if let Some(TableOnly(conversion)) = raw.conversion {
+        let list = conversion
+            .rules
+            .into_iter()
+            .map(|TableOnly(rule)| Conversion {
+                by: rule.by,
+                from: rule.from,
+                to: rule.to,
+                probability: rule.probability,
+            })
+            .collect();
+        let set = ConversionSet::new(conversion.radius, list)?;
+        rules = rules.with_conversions(Some(set))?;
+    }
     Ok(RuleFile {
         name: raw.name,
         description: raw.description,
@@ -360,9 +506,15 @@ fn string(text: &str) -> String {
 }
 
 /// Writes a rule file in the layout of `rules/sample.toml`: one matrix row per line, with the
-/// entries right-aligned, and all six parameters.
+/// entries right-aligned, and all six parameters. A rule set with conversions is followed by
+/// the `[conversion]` table: the radius, then one rule per line in the order of the set.
 ///
-/// `parse(&to_toml(&file))` gives back `file`, bit for bit.
+/// The `format` key is [`format_of`] the rule set, the lowest version that can express it: a
+/// rule set without conversions is written as format 1, byte for byte as before format 2
+/// existed.
+///
+/// `parse(&to_toml(&file))` gives back `file`, bit for bit, and `to_toml` of that gives back
+/// the same text.
 pub fn to_toml(file: &RuleFile) -> String {
     let rules = &file.rules;
     let colours = rules.colours();
@@ -372,7 +524,7 @@ pub fn to_toml(file: &RuleFile) -> String {
     let mut out = String::new();
     out.push_str("# gameofme rule file. Format reference: rules/README.md\n");
     // Writing to a `String` cannot fail.
-    let _ = writeln!(out, "format = {FORMAT_VERSION}");
+    let _ = writeln!(out, "format = {}", format_of(rules));
     let _ = writeln!(out, "name = {}", string(&file.name));
     let _ = writeln!(out, "description = {}", string(&file.description));
     out.push_str(
@@ -403,6 +555,27 @@ pub fn to_toml(file: &RuleFile) -> String {
         ("max_speed", params.max_speed),
     ] {
         let _ = writeln!(out, "{key} = {}", number(value));
+    }
+    if let Some(conversions) = rules.conversions() {
+        out.push_str(
+            "\n\
+             # A particle of colour `by` within `radius` of one of colour `from` turns it into `to`\n\
+             # with this probability per step and per pair; 1.0 is certain.\n\
+             [conversion]\n",
+        );
+        let _ = writeln!(out, "radius = {}", number(conversions.radius()));
+        out.push_str("rules = [\n");
+        for rule in conversions.rules() {
+            let _ = writeln!(
+                out,
+                "    {{ by = {}, from = {}, to = {}, probability = {} }},",
+                rule.by,
+                rule.from,
+                rule.to,
+                number(rule.probability)
+            );
+        }
+        out.push_str("]\n");
     }
     out
 }
@@ -472,9 +645,15 @@ fn numbered_file_name(base: &str, number: u32) -> String {
 /// must be from 1 to 999; anything else is [`io::ErrorKind::InvalidInput`]. `NNN` is `number`
 /// with leading zeros.
 ///
-/// The text is [`to_toml`]'s. It is parsed back before it is returned, and text that does not
-/// give the same name, description and rule set is an [`io::ErrorKind::InvalidData`] error, so
-/// whatever is returned can be saved without loss.
+/// The text is [`to_toml`]'s, so it carries the conversions of `rules` and is format 2 when
+/// there are any. Two checks are made before it is returned, so that whatever is returned can
+/// be saved without loss and loaded again:
+///
+/// - Text longer than [`MAX_FILE_BYTES`], which [`load`] would refuse as a file, is an
+///   [`io::ErrorKind::FileTooLarge`] error that gives both sizes. Only a rule set with tens
+///   of thousands of conversion rules is that long.
+/// - The text is parsed back, and text that does not give the same name, description and
+///   rule set is an [`io::ErrorKind::InvalidData`] error.
 pub fn render_numbered(
     base: &str,
     number: u32,
@@ -496,6 +675,17 @@ pub fn render_numbered(
         rules: rules.clone(),
     };
     let text = to_toml(&file);
+    // `load` refuses a longer file, so nothing longer is handed out to be written.
+    let bytes = text.len() as u64;
+    if bytes > MAX_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!(
+                "the text written for {name} is too large: {bytes} bytes; a rule file may be \
+                 at most {MAX_FILE_BYTES} bytes, so it could not be loaded again and is not saved"
+            ),
+        ));
+    }
     let lossy = |detail: String| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -513,9 +703,20 @@ pub fn render_numbered(
     }
 }
 
-/// Whether two rule files are the same bit for bit: `==` on a weight would call `0.0` and
-/// `-0.0` equal.
+/// Whether two rule files are the same bit for bit: `==` on a weight, a parameter, a contact
+/// radius or a probability would call `0.0` and `-0.0` equal.
 fn same_file(a: &RuleFile, b: &RuleFile) -> bool {
+    // The colours of every rule, and the radius and probabilities as bits.
+    let conversions = |rules: &RuleSet| {
+        rules.conversions().map(|set| {
+            let list: Vec<(usize, usize, usize, u32)> = set
+                .rules()
+                .iter()
+                .map(|rule| (rule.by, rule.from, rule.to, rule.probability.to_bits()))
+                .collect();
+            (set.radius().to_bits(), list)
+        })
+    };
     let bits = |rules: &RuleSet| -> Vec<u32> {
         let params = rules.params();
         rules
@@ -537,13 +738,15 @@ fn same_file(a: &RuleFile, b: &RuleFile) -> bool {
         && a.description == b.description
         && a.rules.colours() == b.rules.colours()
         && bits(&a.rules) == bits(&b.rules)
+        && conversions(&a.rules) == conversions(&b.rules)
 }
 
 /// Writes `rules` to the first free `dir/<base>-NNN.toml`, NNN from 001 to 999, and returns
 /// the path. The file's `name` is its stem. Never overwrites.
 ///
-/// `base` is checked as in [`render_numbered`], and the text is rendered and read back,
-/// before anything is created. `dir` is created if it is missing, with its parents. A name
+/// `base` is checked as in [`render_numbered`], and the text is rendered, measured against
+/// [`MAX_FILE_BYTES`] and read back, before anything is created: a rule set whose text
+/// [`load`] would refuse as too large is an error and writes nothing. `dir` is created if it is missing, with its parents. A name
 /// that something already holds (a file, a directory, a link, even one that points nowhere)
 /// is passed over without rendering anything, so the cost does not grow with the numbers
 /// taken: the text is rendered only for a number that looks free, which is once unless

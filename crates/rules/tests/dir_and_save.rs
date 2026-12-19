@@ -105,7 +105,7 @@ fn one_colour() -> RuleSet {
 // ---------------------------------------------------------------------------------------
 
 #[test]
-fn load_dir_on_the_library_gives_ten_files_in_name_order() {
+fn load_dir_on_the_library_gives_eleven_files_in_name_order() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules");
     let found = load_dir(&dir).unwrap();
 
@@ -117,6 +117,7 @@ fn load_dir_on_the_library_gives_ten_files_in_name_order() {
             "boil.toml",
             "chasers.toml",
             "continents.toml",
+            "cycle.toml",
             "drifters.toml",
             "droplets.toml",
             "frost.toml",
@@ -137,7 +138,7 @@ fn load_dir_on_the_library_gives_ten_files_in_name_order() {
             path.file_stem().and_then(|s| s.to_str())
         );
     }
-    assert_eq!(found[9].1.as_ref().unwrap().rules.colours(), 3);
+    assert_eq!(found[10].1.as_ref().unwrap().rules.colours(), 3);
 }
 
 #[test]

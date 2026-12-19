@@ -74,6 +74,48 @@ pub enum SimError {
         /// The particle count that was asked for.
         count: usize,
     },
+    /// The contact radius of a conversion set is negative, not finite or subnormal
+    /// (`r_attract` is `None`), or it is above the rule set's `r_attract` (`Some`).
+    InvalidContactRadius {
+        /// The rejected contact radius.
+        value: f32,
+        /// The `r_attract` it exceeds, or `None` when the radius is bad on its own.
+        r_attract: Option<f32>,
+    },
+    /// A conversion set was given an empty rule list. A rule set without conversions has no
+    /// conversion set at all.
+    NoConversions,
+    /// A conversion rule names a colour that is not below the rule set's colour count.
+    /// `field` is `"by"`, `"from"` or `"to"`.
+    ConversionColourOutOfRange {
+        /// The rule's position in the list, from zero.
+        rule: usize,
+        /// Which colour of the rule was rejected.
+        field: &'static str,
+        /// The rejected colour.
+        value: usize,
+        /// The rule set's colour count.
+        colours: usize,
+    },
+    /// A conversion rule has the same `from` and `to`, so it would change nothing.
+    ConversionWithoutEffect {
+        /// The rule's position in the list, from zero.
+        rule: usize,
+    },
+    /// A conversion rule's probability is outside `[0, 1]` or NaN.
+    InvalidProbability {
+        /// The rule's position in the list, from zero.
+        rule: usize,
+        /// The rejected probability.
+        value: f32,
+    },
+    /// Two conversion rules have the same `by` and `from`.
+    DuplicateConversion {
+        /// The position of the later rule, from zero.
+        rule: usize,
+        /// The position of the earlier rule with the same pair.
+        first: usize,
+    },
 }
 
 impl fmt::Display for SimError {
@@ -128,6 +170,50 @@ impl fmt::Display for SimError {
             SimError::TooManyParticles { count } => {
                 write!(f, "cannot reserve memory for {count} particles")
             }
+            SimError::InvalidContactRadius {
+                value,
+                r_attract: None,
+            } => write!(
+                f,
+                "conversion radius is {value:?}; it must be finite, not negative and not \
+                 subnormal"
+            ),
+            SimError::InvalidContactRadius {
+                value,
+                r_attract: Some(r_attract),
+            } => write!(
+                f,
+                "conversion radius is {value:?}; it must be at most r_attract, which is \
+                 {r_attract:?}"
+            ),
+            SimError::NoConversions => f.write_str(
+                "the list of conversion rules is empty; a rule set without conversions has \
+                 no conversion set",
+            ),
+            SimError::ConversionColourOutOfRange {
+                rule,
+                field,
+                value,
+                colours,
+            } => write!(
+                f,
+                "conversion rule {rule}: {field} is {value}; with {colours} colours it must \
+                 be below {colours} (rules and colours count from 0)"
+            ),
+            SimError::ConversionWithoutEffect { rule } => write!(
+                f,
+                "conversion rule {rule}: from and to are the same colour, so the rule would \
+                 change nothing"
+            ),
+            SimError::InvalidProbability { rule, value } => write!(
+                f,
+                "conversion rule {rule}: probability is {value:?}; it must be in [0, 1]"
+            ),
+            SimError::DuplicateConversion { rule, first } => write!(
+                f,
+                "conversion rule {rule} has the same by and from as rule {first}; a pair may \
+                 have one rule"
+            ),
         }
     }
 }
@@ -139,7 +225,7 @@ mod tests {
     use super::*;
 
     /// One value of every variant, with payloads that are easy to find in a message.
-    fn all() -> [SimError; 10] {
+    fn all() -> [SimError; 17] {
         [
             SimError::InvalidWorld {
                 field: "width",
@@ -168,6 +254,30 @@ mod tests {
             SimError::ColourOutOfRange,
             SimError::InvalidTimestep { value: -0.125 },
             SimError::TooManyParticles { count: 987_654 },
+            SimError::InvalidContactRadius {
+                value: -8.75,
+                r_attract: None,
+            },
+            SimError::InvalidContactRadius {
+                value: 90.5,
+                r_attract: Some(75.25),
+            },
+            SimError::NoConversions,
+            SimError::ConversionColourOutOfRange {
+                rule: 13,
+                field: "from",
+                value: 300,
+                colours: 6,
+            },
+            SimError::ConversionWithoutEffect { rule: 14 },
+            SimError::InvalidProbability {
+                rule: 15,
+                value: 1.125,
+            },
+            SimError::DuplicateConversion {
+                rule: 16,
+                first: 12,
+            },
         ]
     }
 
@@ -184,7 +294,7 @@ mod tests {
 
     #[test]
     fn every_message_contains_its_payload() {
-        let expected: [&[&str]; 10] = [
+        let expected: [&[&str]; 17] = [
             &["width", "-3.5"],
             &["friction", "-7.25"],
             &["r_repel", "61.5", "r_peak", "52.5", "r_attract", "43.5"],
@@ -195,6 +305,13 @@ mod tests {
             &[],
             &["-0.125"],
             &["987654"],
+            &["conversion radius", "-8.75"],
+            &["conversion radius", "90.5", "r_attract", "75.25"],
+            &["conversion"],
+            &["rule 13", "from", "300", "6 colours"],
+            &["rule 14", "from", "to"],
+            &["rule 15", "probability", "1.125"],
+            &["rule 16", "rule 12", "by", "from"],
         ];
         for (error, parts) in all().iter().zip(expected) {
             let message = error.to_string();
@@ -222,6 +339,62 @@ mod tests {
         assert!(
             param.to_string().starts_with("parameter friction is NaN"),
             "{param}"
+        );
+    }
+
+    #[test]
+    fn conversion_messages_match_the_documented_wording() {
+        let colour = SimError::ConversionColourOutOfRange {
+            rule: 2,
+            field: "to",
+            value: 3,
+            colours: 3,
+        };
+        assert_eq!(
+            colour.to_string(),
+            "conversion rule 2: to is 3; with 3 colours it must be below 3 (rules and colours \
+             count from 0)"
+        );
+        for (field, others) in [
+            ("by", ["from is", "to is"]),
+            ("from", ["by is", "to is"]),
+            ("to", ["by is", "from is"]),
+        ] {
+            let message = SimError::ConversionColourOutOfRange {
+                rule: 0,
+                field,
+                value: 9,
+                colours: 3,
+            }
+            .to_string();
+            assert!(message.contains(&format!("{field} is 9")), "{message:?}");
+            for other in others {
+                assert!(!message.contains(other), "{message:?} names {other}");
+            }
+        }
+        let probability = SimError::InvalidProbability {
+            rule: 4,
+            value: f32::NAN,
+        };
+        assert_eq!(
+            probability.to_string(),
+            "conversion rule 4: probability is NaN; it must be in [0, 1]"
+        );
+        let alone = SimError::InvalidContactRadius {
+            value: f32::from_bits(1),
+            r_attract: None,
+        };
+        assert!(
+            alone.to_string().starts_with("conversion radius is 1e-45;"),
+            "{alone}"
+        );
+        let above = SimError::InvalidContactRadius {
+            value: 80.0,
+            r_attract: Some(75.0),
+        };
+        assert_eq!(
+            above.to_string(),
+            "conversion radius is 80.0; it must be at most r_attract, which is 75.0"
         );
     }
 

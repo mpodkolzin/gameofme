@@ -16,8 +16,8 @@
 //! so the layout is asserted at 97 and 300 particles and not at 0, 1, 2, 3 or 10.
 
 use gameofme_sim::{
-    AllPairs, NeighbourSearch, Params, Particles, Rng, RuleSet, Simulation, SpatialGrid, Vec2,
-    World,
+    AllPairs, Conversion, ConversionSet, NeighbourSearch, Params, Particles, Rng, RuleSet,
+    Simulation, SpatialGrid, Vec2, World, colour_counts,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -817,5 +817,176 @@ fn all_particles_in_one_cell_match_all_pairs() {
             &format!("one cell, seed {seed}"),
         );
         assert!(any_moving(&grid), "seed {seed}: nothing moved");
+    }
+}
+
+// ----- conversions (design 07, section 8) -----
+
+/// Steps per conversion case.
+const CONVERSION_STEPS: usize = 500;
+
+fn conversion(by: usize, from: usize, to: usize, probability: f32) -> Conversion {
+    Conversion {
+        by,
+        from,
+        to,
+        probability,
+    }
+}
+
+/// `rules` with a three-colour cycle added: 0 converts 1, 1 converts 2 and 2 converts 0, each
+/// into its own colour. Colours 3 and up are in no rule.
+fn with_cycle(rules: &RuleSet, radius: f32, probability: f32) -> RuleSet {
+    let cycle = ConversionSet::new(
+        radius,
+        vec![
+            conversion(0, 1, 0, probability),
+            conversion(1, 2, 1, probability),
+            conversion(2, 0, 2, probability),
+        ],
+    )
+    .unwrap();
+    rules.with_conversions(Some(cycle)).unwrap()
+}
+
+/// [`twins`] with the same chance seed on both. Without it both would have chance seed 0,
+/// which also agrees; a seed that is not the default shows the seed reaches both searches.
+fn twins_with_chance_seed(
+    world: World,
+    rules: RuleSet,
+    particles: Particles,
+    chance_seed: u64,
+) -> (Simulation<SpatialGrid>, Simulation<AllPairs>) {
+    let (grid, oracle) = twins(world, rules, particles);
+    let pair = (
+        grid.with_chance_seed(chance_seed),
+        oracle.with_chance_seed(chance_seed),
+    );
+    assert_eq!(pair.0.chance_seed(), chance_seed);
+    assert_eq!(pair.1.chance_seed(), chance_seed);
+    pair
+}
+
+/// Steps the twins together and returns how many steps changed at least one colour.
+fn step_together_counting_changes(
+    grid: &mut Simulation<SpatialGrid>,
+    oracle: &mut Simulation<AllPairs>,
+    steps: usize,
+    label: &str,
+) -> usize {
+    assert_same_state(grid, oracle, label);
+    let mut changed = 0;
+    for _ in 0..steps {
+        let before = grid.particles().colours().to_vec();
+        grid.step();
+        oracle.step();
+        assert_same_state(grid, oracle, label);
+        if grid.particles().colours() != before.as_slice() {
+            changed += 1;
+        }
+    }
+    changed
+}
+
+#[test]
+fn a_three_colour_cycle_matches_all_pairs_at_each_probability() {
+    for seed in SEEDS {
+        for probability in [1.0, 0.3, 0.0] {
+            let label = format!("cycle, seed {seed}, probability {probability}");
+            let (world, rules, particles) = GENERAL.spawn(300, seed);
+            let rules = with_cycle(&rules, 25.0, probability);
+            let start = particles.colours().to_vec();
+            let (mut grid, mut oracle) =
+                twins_with_chance_seed(world, rules, particles, seed.wrapping_mul(31) + 5);
+            assert_eq!(layout_of(&grid), (6, 5), "{label}");
+
+            let changed =
+                step_together_counting_changes(&mut grid, &mut oracle, CONVERSION_STEPS, &label);
+            assert_eq!(grid.step_count(), CONVERSION_STEPS as u64, "{label}");
+            assert_eq!(grid.particles().len(), 300, "{label}");
+            if probability == 0.0 {
+                assert_eq!(changed, 0, "{label}: a disabled rule converted");
+                assert_eq!(grid.particles().colours(), start.as_slice(), "{label}");
+            } else {
+                // Otherwise the comparison would be of two runs in which nothing converts.
+                assert!(changed >= 10, "{label}: colours changed in {changed} steps");
+            }
+        }
+    }
+}
+
+#[test]
+fn conversions_match_all_pairs_in_every_layout_class() {
+    // The strips and the fallback visit candidates through other code paths than the grid.
+    for case in [
+        &GENERAL,
+        &WIDE_STRIP,
+        &TALL_STRIP,
+        &TINY_WORLD,
+        &MINIMUM_GRID,
+    ] {
+        let seed = 3;
+        let label = format!("{} with a cycle", case.name);
+        let (world, rules, particles) = case.spawn(97, seed);
+        let radius = rules.params().r_attract * 0.5;
+        let rules = with_cycle(&rules, radius, 0.3);
+        let (mut grid, mut oracle) = twins_with_chance_seed(world, rules, particles, 11);
+        step_together_counting_changes(&mut grid, &mut oracle, 200, &label);
+    }
+}
+
+#[test]
+fn a_contact_radius_at_the_search_radius_matches_all_pairs() {
+    // The largest contact radius a rule set allows is the radius the search is prepared
+    // with, so a converter can sit anywhere the grid offers candidates from. Also a rule
+    // whose `by` equals its `from`, and a rule that feeds a colour outside the cycle.
+    for seed in SEEDS {
+        let label = format!("contact at r_attract, seed {seed}");
+        let (world, rules, particles) = GENERAL.spawn(300, seed);
+        let r_attract = rules.params().r_attract;
+        let set = ConversionSet::new(
+            r_attract,
+            vec![
+                conversion(0, 1, 0, 0.02),
+                conversion(1, 2, 1, 0.02),
+                conversion(2, 0, 2, 0.02),
+                conversion(4, 4, 5, 0.01),
+                conversion(3, 5, 4, 0.05),
+            ],
+        )
+        .unwrap();
+        let rules = rules.with_conversions(Some(set)).unwrap();
+        let (mut grid, mut oracle) = twins_with_chance_seed(world, rules, particles, seed);
+        let changed =
+            step_together_counting_changes(&mut grid, &mut oracle, CONVERSION_STEPS, &label);
+        assert!(changed >= 10, "{label}: colours changed in {changed} steps");
+        let counts = colour_counts(grid.particles(), COLOURS);
+        assert_eq!(counts.iter().sum::<u32>(), 300, "{label}");
+    }
+}
+
+#[test]
+fn coincident_particles_with_conversions_match_all_pairs() {
+    // Every pair is at distance 0 at the start: in contact, and without a force.
+    let world = GENERAL.world();
+    for seed in SEEDS {
+        let mut rng = Rng::new(seed);
+        let rules = RuleSet::random(COLOURS, GENERAL.params(), &mut rng).unwrap();
+        let rules = with_cycle(&rules, 10.0, 0.3);
+        let colours = random_colours(60, &mut rng);
+        let particles = Particles::new(
+            vec![Vec2::new(250.0, 200.0); 60],
+            vec![Vec2::ZERO; 60],
+            colours,
+        )
+        .unwrap();
+        let (mut grid, mut oracle) = twins_with_chance_seed(world, rules, particles, seed);
+        let changed = step_together_counting_changes(
+            &mut grid,
+            &mut oracle,
+            100,
+            &format!("coincident with a cycle, seed {seed}"),
+        );
+        assert!(changed >= 1, "seed {seed}: nothing converted");
     }
 }

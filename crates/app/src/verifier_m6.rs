@@ -1153,7 +1153,7 @@ fn rule_file_text(name: &str, rules: &RuleSet) -> String {
 
 fn run_setup(host: &dyn Host) -> crate::AppSetup {
     match setup_from_args(host) {
-        Ok(Launch::Run(setup)) => setup,
+        Ok(Launch::Run(setup)) => *setup,
         other => panic!("expected a setup, got {other:?}"),
     }
 }
@@ -1506,7 +1506,7 @@ fn verifier_e2e_a_rule_set_tuned_by_keys_in_the_whole_game_is_saved_for_the_runn
     let save_dir = dir.join("saved-rules");
     let host = native(workspace("rules"), save_dir.clone(), &["7"]);
     let setup = run_setup(&host);
-    assert_eq!(setup.status, "library: 10 entries");
+    assert_eq!(setup.status, "library: 11 entries");
 
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)

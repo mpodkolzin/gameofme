@@ -1,7 +1,9 @@
 //! Edits to a rule set, as pure functions from one rule set to the next. No Bevy.
 //!
 //! This module decides step sizes and limits, which is UI policy. Whether a value is legal is
-//! decided by the core alone: every result goes through `RuleSet::new`.
+//! decided by the core alone: every result is a revalidated copy made by
+//! `RuleSet::with_matrix` or `RuleSet::with_params`, which keep every part of the rule set
+//! that the edit does not replace (the conversions among them).
 
 use gameofme_sim::{Params, Rng, RuleSet, SimError};
 
@@ -101,7 +103,14 @@ struct Rule {
 }
 
 /// The row of the step table for `target`, with the radii limited by their neighbours.
-fn rule(target: Target, params: &Params) -> Rule {
+///
+/// The core requires the contact radius of the conversions to be at most `r_attract`, so with
+/// conversions the lower limit of `r_attract` is the larger of `r_peak` and that radius.
+fn rule(target: Target, rules: &RuleSet) -> Rule {
+    let params = rules.params();
+    let contact_radius = rules
+        .conversions()
+        .map_or(0.0, |conversions| conversions.radius());
     let fixed = |coarse, fine, lower, upper| Rule {
         coarse,
         fine,
@@ -120,7 +129,9 @@ fn rule(target: Target, params: &Params) -> Rule {
         Target::Weight { .. } => fixed(100, 10, -1.0, 1.0),
         Target::Param(ParamField::RRepel) => radius(0.0, params.r_peak),
         Target::Param(ParamField::RPeak) => radius(params.r_repel, params.r_attract),
-        Target::Param(ParamField::RAttract) => radius(params.r_peak, RADIUS_CAP),
+        Target::Param(ParamField::RAttract) => {
+            radius(params.r_peak.max(contact_radius), RADIUS_CAP)
+        }
         Target::Param(ParamField::ForceStrength) => fixed(10_000, 1_000, 0.0, 1000.0),
         Target::Param(ParamField::Friction) => fixed(500, 100, 0.0, 10.0),
         Target::Param(ParamField::MaxSpeed) => fixed(50_000, 10_000, 0.0, 2000.0),
@@ -167,15 +178,18 @@ fn moved(value: f32, direction: Direction, step: i64, rule: &Rule) -> f32 {
 /// lands on it at the first press.
 ///
 /// A weight stays in `[-1, 1]`. A radius stays between its neighbours, so
-/// `r_repel <= r_peak <= r_attract` holds afterwards, and `r_attract` stops at 300.
+/// `r_repel <= r_peak <= r_attract` holds afterwards, and `r_attract` stops at 300. With
+/// conversions, `r_attract` also stops on the way down at their contact radius, which the
+/// core requires to be at most `r_attract`.
 /// `force_strength` stops at 1000, `friction` at 10 and `max_speed` at 2000; all four stop
 /// at 0 on the way down. An edit never moves a value further out of range: one loaded above
 /// its upper limit stays where it is on `Up` and comes down on `Down`. At a limit the result
 /// equals `rules`.
 ///
-/// The colour count never changes. The candidate goes through `RuleSet::new` and its result
-/// is returned unchanged; the limits make `Err` unexpected. A weight target outside the
-/// matrix is `SimError::ColourOutOfRange`.
+/// The colour count and the conversions never change. The candidate is made by
+/// `RuleSet::with_matrix` or `RuleSet::with_params` and their result is returned unchanged;
+/// the limits make `Err` unexpected. A weight target outside the matrix is
+/// `SimError::ColourOutOfRange`.
 pub fn nudge(
     rules: &RuleSet,
     target: Target,
@@ -183,9 +197,7 @@ pub fn nudge(
     step: Step,
 ) -> Result<RuleSet, SimError> {
     let colours = rules.colours();
-    let mut matrix = rules.matrix().to_vec();
-    let mut params = *rules.params();
-    let rule = rule(target, &params);
+    let rule = rule(target, rules);
     let size = match step {
         Step::Coarse => rule.coarse,
         Step::Fine => rule.fine,
@@ -195,25 +207,52 @@ pub fn nudge(
             if subject >= colours || other >= colours {
                 return Err(SimError::ColourOutOfRange);
             }
+            let mut matrix = rules.matrix().to_vec();
             let weight = &mut matrix[subject * colours + other];
             *weight = moved(*weight, direction, size, &rule);
+            rules.with_matrix(matrix)
         }
         Target::Param(field) => {
+            let mut params = *rules.params();
             let value = moved(field.get(&params), direction, size, &rule);
             field.set(&mut params, value);
+            rules.with_params(params)
         }
     }
-    RuleSet::new(colours, matrix, params)
 }
 
-/// New random weights for the same colour count and parameters:
-/// `RuleSet::random(rules.colours(), *rules.params(), &mut Rng::new(rule_seed))`.
+/// Why a nudge of `target` in `direction` that changes nothing stopped, when the limit it
+/// stopped at is not one the panel's parameter rows explain: `Some("the conversion radius")`
+/// when `r_attract` cannot go down because it is at the contact radius of the conversions
+/// and that radius is above `r_peak`. `None` for every other limit, and whenever the nudge
+/// would move the value.
+///
+/// The limit itself is [`nudge`]'s; this only names it, for the status line.
+pub fn limit_reason(rules: &RuleSet, target: Target, direction: Direction) -> Option<&'static str> {
+    let conversions = rules.conversions()?;
+    let params = rules.params();
+    let held_by_contact_radius = target == Target::Param(ParamField::RAttract)
+        && direction == Direction::Down
+        && conversions.radius() > params.r_peak
+        && params.r_attract <= conversions.radius();
+    held_by_contact_radius.then_some("the conversion radius")
+}
+
+/// New random weights, with everything else kept: the colour count, the parameters and the
+/// conversions.
+///
+/// The weights are those of
+/// `RuleSet::random(rules.colours(), *rules.params(), &mut Rng::new(rule_seed))`, so for a
+/// rule set without conversions the result equals that rule set.
 pub fn randomised(rules: &RuleSet, rule_seed: u64) -> Result<RuleSet, SimError> {
-    RuleSet::random(rules.colours(), *rules.params(), &mut Rng::new(rule_seed))
+    let drawn = RuleSet::random(rules.colours(), *rules.params(), &mut Rng::new(rule_seed))?;
+    rules.with_matrix(drawn.matrix().to_vec())
 }
 
 #[cfg(test)]
 mod tests {
+    use gameofme_sim::{Conversion, ConversionSet};
+
     use super::*;
     use crate::simulation::{SimConfig, build_simulation};
 
@@ -788,6 +827,261 @@ mod tests {
             let random = randomised(&six, rule_seed).unwrap();
             let built = build_simulation(&config, rule_seed).unwrap();
             assert_eq!(&random, built.rules());
+        }
+    }
+
+    // --- conversions ---
+
+    /// Three colours in a cycle, each converting the next, with the given contact radius.
+    fn converting(params: Params, radius: f32) -> RuleSet {
+        let rule = |by, from, to| Conversion {
+            by,
+            from,
+            to,
+            probability: 0.2,
+        };
+        let conversions =
+            ConversionSet::new(radius, vec![rule(0, 1, 0), rule(1, 2, 1), rule(2, 0, 2)]).unwrap();
+        rules_with(params)
+            .with_conversions(Some(conversions))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_only_limit_with_a_reason_is_r_attract_held_down_by_a_contact_radius_above_r_peak() {
+        let converting = |r_peak: f32, r_attract: f32, radius: f32| {
+            let params = Params {
+                r_peak,
+                r_attract,
+                ..Params::default()
+            };
+            let rule = Conversion {
+                by: 0,
+                from: 1,
+                to: 0,
+                probability: 0.5,
+            };
+            RuleSet::new(2, vec![0.0; 4], params)
+                .unwrap()
+                .with_conversions(Some(ConversionSet::new(radius, vec![rule]).unwrap()))
+                .unwrap()
+        };
+        let r_attract = Target::Param(ParamField::RAttract);
+        let reason = Some("the conversion radius");
+
+        // At the contact radius, which is above `r_peak`: the one case.
+        let held = converting(30.0, 40.0, 40.0);
+        assert_eq!(limit_reason(&held, r_attract, Direction::Down), reason);
+        for step in [Step::Coarse, Step::Fine] {
+            assert_eq!(
+                nudge(&held, r_attract, Direction::Down, step).unwrap(),
+                held
+            );
+        }
+        // Upwards it is free, so there is nothing to explain.
+        assert_eq!(limit_reason(&held, r_attract, Direction::Up), None);
+
+        // Above the contact radius the nudge moves, whatever the size of the step.
+        let free = converting(30.0, 41.0, 40.0);
+        assert_eq!(limit_reason(&free, r_attract, Direction::Down), None);
+        assert_ne!(
+            nudge(&free, r_attract, Direction::Down, Step::Fine).unwrap(),
+            free
+        );
+
+        // Held by `r_peak`: the contact radius is below it, or equal to it.
+        for radius in [20.0, 50.0] {
+            let at_peak = converting(50.0, 50.0, radius);
+            assert_eq!(limit_reason(&at_peak, r_attract, Direction::Down), None);
+            assert_eq!(
+                nudge(&at_peak, r_attract, Direction::Down, Step::Coarse).unwrap(),
+                at_peak
+            );
+        }
+
+        // No conversions, and every other target of a converting rule set.
+        let plain = held.with_conversions(None).unwrap();
+        assert_eq!(limit_reason(&plain, r_attract, Direction::Down), None);
+        let others = ParamField::ALL
+            .into_iter()
+            .filter(|field| *field != ParamField::RAttract)
+            .map(Target::Param)
+            .chain([Target::Weight {
+                subject: 0,
+                other: 1,
+            }]);
+        for target in others {
+            for direction in [Direction::Up, Direction::Down] {
+                assert_eq!(limit_reason(&held, target, direction), None, "{target:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_nudge_keeps_the_conversions() {
+        let rules = converting(params(), 20.0);
+        let conversions = rules.conversions().unwrap().clone();
+        let mut targets: Vec<Target> = PARAMS.into_iter().map(Target::Param).collect();
+        targets.push(Target::Weight {
+            subject: 1,
+            other: 2,
+        });
+        for target in targets {
+            for direction in [Up, Down] {
+                for step in [Coarse, Fine] {
+                    let after = nudge(&rules, target, direction, step).unwrap();
+                    assert_ne!(after, rules, "{target:?} {direction:?} {step:?}");
+                    assert_eq!(after.conversions(), Some(&conversions), "{target:?}");
+                    // The same nudge without conversions moves the same value the same way.
+                    let plain = nudge(&rules_with(params()), target, direction, step).unwrap();
+                    assert_eq!(after.matrix(), plain.matrix());
+                    assert_eq!(after.params(), plain.params());
+                    assert_eq!(
+                        after,
+                        plain.with_conversions(Some(conversions.clone())).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn r_attract_stops_at_the_contact_radius_on_the_way_down() {
+        // The contact radius (40) is above `r_peak` (30): it is the limit.
+        let p = Params {
+            r_repel: 25.0,
+            r_peak: 30.0,
+            r_attract: 43.0,
+            ..params()
+        };
+        let rules = converting(p, 40.0);
+        let target = Target::Param(ParamField::RAttract);
+        let down = |rules: &RuleSet, step| nudge(rules, target, Down, step).unwrap();
+        assert_eq!(down(&rules, Fine).params().r_attract, 42.0);
+        let at_limit = down(&rules, Coarse);
+        assert_eq!(at_limit.params().r_attract, 40.0);
+        for step in [Coarse, Fine] {
+            assert_eq!(
+                down(&at_limit, step),
+                at_limit,
+                "at the limit nothing changes"
+            );
+        }
+        assert_eq!(at_limit.conversions(), rules.conversions());
+        // Without conversions the same value goes on down to `r_peak`.
+        assert_eq!(param_after(p, ParamField::RAttract, Down, Coarse), 40.0);
+        let plain_at_40 = Params {
+            r_attract: 40.0,
+            ..p
+        };
+        assert_eq!(
+            param_after(plain_at_40, ParamField::RAttract, Down, Coarse),
+            35.0
+        );
+
+        // A contact radius off the grid is still the limit, exactly.
+        let rules = converting(p, 40.5);
+        let stopped = down(&down(&rules, Coarse), Coarse);
+        assert_eq!(stopped.params().r_attract, 40.5);
+        assert_eq!(down(&stopped, Fine), stopped);
+
+        // A contact radius below `r_peak` changes nothing: `r_peak` is the limit as before.
+        let rules = converting(p, 20.0);
+        let mut low = rules.clone();
+        for _ in 0..10 {
+            low = down(&low, Coarse);
+        }
+        assert_eq!(low.params().r_attract, 30.0);
+
+        // A contact radius equal to `r_attract`: no way down, and up is free.
+        let rules = converting(p, 43.0);
+        assert_eq!(down(&rules, Fine), rules);
+        let up = nudge(&rules, target, Up, Fine).unwrap();
+        assert_eq!(up.params().r_attract, 44.0);
+    }
+
+    #[test]
+    fn the_core_refuses_what_the_limit_prevents() {
+        // The limit is not decoration: the candidate one step below it is a refused rule set.
+        let p = Params {
+            r_peak: 30.0,
+            r_attract: 40.0,
+            ..params()
+        };
+        let rules = converting(p, 40.0);
+        let below = Params {
+            r_attract: 39.0,
+            ..p
+        };
+        assert_eq!(
+            rules.with_params(below),
+            Err(SimError::InvalidContactRadius {
+                value: 40.0,
+                r_attract: Some(39.0)
+            })
+        );
+    }
+
+    #[test]
+    fn ten_thousand_random_nudges_of_converting_rules_never_fail_and_keep_the_conversions() {
+        let mut rng = Rng::new(20261216);
+        let mut pick = |n: u32| rng.next_below(n) as usize;
+        let mut rules = converting(params(), 20.0);
+        let mut conversions = rules.conversions().unwrap().clone();
+        let mut changed = 0;
+        for round in 0..10_000 {
+            if round % 500 == 0 {
+                let r_repel = pick(400) as f32 * 0.137;
+                let r_peak = r_repel + pick(400) as f32 * 0.091;
+                let r_attract = r_peak + pick(400) as f32 * 0.113;
+                let fresh = Params {
+                    r_repel,
+                    r_peak,
+                    r_attract,
+                    ..params()
+                };
+                // Anywhere from 0 to `r_attract` itself.
+                let radius = r_attract * pick(5) as f32 / 4.0;
+                rules = converting(fresh, radius);
+                conversions = rules.conversions().unwrap().clone();
+            }
+            let target = if pick(4) == 0 {
+                Target::Weight {
+                    subject: pick(3),
+                    other: pick(3),
+                }
+            } else {
+                Target::Param(PARAMS[pick(3)])
+            };
+            let direction = [Up, Down][pick(2)];
+            let step = [Coarse, Fine][pick(2)];
+            let next = nudge(&rules, target, direction, step)
+                .unwrap_or_else(|error| panic!("round {round}: {target:?} {error} in {rules:?}"));
+            assert_eq!(next.conversions(), Some(&conversions), "round {round}");
+            assert!(next.params().r_attract >= conversions.radius());
+            if next != rules {
+                changed += 1;
+            }
+            rules = next;
+        }
+        assert!(changed > 5_000, "only {changed} nudges changed a value");
+    }
+
+    #[test]
+    fn randomised_keeps_the_conversions_and_draws_the_same_weights_as_without_them() {
+        let odd = Params {
+            friction: 0.15,
+            ..params()
+        };
+        let rules = converting(odd, 20.0);
+        for rule_seed in [0, 1, 8, u64::MAX] {
+            let random = randomised(&rules, rule_seed).unwrap();
+            let plain = RuleSet::random(3, odd, &mut Rng::new(rule_seed)).unwrap();
+            assert_eq!(random.matrix(), plain.matrix());
+            assert_eq!(random.params(), &odd);
+            assert_eq!(random.colours(), 3);
+            assert_eq!(random.conversions(), rules.conversions());
+            assert_ne!(random.matrix(), rules.matrix());
         }
     }
 

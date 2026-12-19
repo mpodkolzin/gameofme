@@ -1,7 +1,8 @@
 # Rule files
 
 A rule file is one rule set: an interaction matrix and the six shared parameters, with a name
-and a description. Files are TOML. They are read and written by `crates/rules`
+and a description, and optionally a table of conversions (colour changes on contact; see
+"Conversions"). Files are TOML. They are read and written by `crates/rules`
 (`gameofme_rules::load`, `parse` and `to_toml`).
 
 This directory is also the rule library, and [`LIBRARY.md`](LIBRARY.md) is its index: one
@@ -18,10 +19,13 @@ any file that has no row of metric ranges; moving a saved file into it is a deli
 with an index section and a metric box. A saved file is named `<base>-NNN.toml`: `<base>` is
 made only of `a-z`, `0-9` and `-` and says where the rule set came from (`herds`, `random-7`),
 and `NNN` is the first number from `001` to `999` not already taken for that base, so a save
-never overwrites a file. The file's `name` key equals its file name without `.toml`
-(`saved-rules/herds-001.toml` has `name = "herds-001"`). It is an ordinary rule file: load it
-with `--rules`, or give it to the runner. `gameofme_rules::load_dir` lists the rule files of a
-directory, which is how the app reads this library.
+never overwrites a file. A save whose text is larger than the load limit of 4 MiB (4,194,304
+bytes, `gameofme_rules::MAX_FILE_BYTES`) is refused by `render_numbered` and `save_numbered` and
+nothing is written, since the file could not be loaded again; only a rule set with tens of
+thousands of conversion rules is that long. The file's `name` key equals its file name without
+`.toml` (`saved-rules/herds-001.toml` has `name = "herds-001"`). It is an ordinary rule file:
+load it with `--rules`, or give it to the runner. `gameofme_rules::load_dir` lists the rule
+files of a directory, which is how the app reads this library.
 
 ## Example
 
@@ -58,7 +62,7 @@ max_speed = 200.0
 
 | Key | Required | Type | Meaning |
 |---|---|---|---|
-| `format` | yes | integer | The format version. Must be `1`; see "Format version". |
+| `format` | yes | integer | The format version, `1` or `2`; see "Format version". |
 | `name` | yes | string | A short name for the rule set. |
 | `description` | no | string | Free text. Empty when left out. |
 | `matrix` | yes | array of arrays of numbers | The interaction weights; see below. |
@@ -69,11 +73,20 @@ max_speed = 200.0
 | `params.force_strength` | yes | number | Multiplies the summed force before it changes the velocity. |
 | `params.friction` | yes | number | Velocity decays by `exp(-friction * dt)` every step. |
 | `params.max_speed` | yes | number | Cap on a particle's speed. |
+| `[conversion]` | no | table | Colour changes on contact; see "Conversions". Needs `format = 2`. |
+| `conversion.radius` | yes, in the table | number | The contact distance: two particles are in contact when they are closer than this. |
+| `conversion.rules` | yes, in the table | array of inline tables | The conversion rules, at least one. |
+| `by` (in a rule) | yes | integer | The colour that converts. |
+| `from` (in a rule) | yes | integer | The colour that is converted. |
+| `to` (in a rule) | yes | integer | The colour it becomes. |
+| `probability` (in a rule) | yes | number | The chance per step and per pair in contact, in `[0, 1]`. |
 
 Any other key or table is an error, so a typo such as `frictoin` is reported and not ignored.
-There are no defaults for the parameters: a file is a complete value.
+There are no defaults for the parameters, for the contact radius or for any key of a
+conversion rule: a file is a complete value.
 
-A number may be written as an integer (`2` for `2.0`).
+A number may be written as an integer (`2` for `2.0`). The colours of a conversion rule are
+the other way round: they must be integers, and `1.0` is a type error.
 
 ## How numbers are read
 
@@ -112,6 +125,48 @@ more strongly to colour 1 (0.7), and pushed away by colour 2 (-0.5).
   (`1e-46`) is read as 0 and accepted; see "How numbers are read".
 - `r_repel <= r_peak <= r_attract`.
 
+## Conversions
+
+A file with `format = 2` may end with a `[conversion]` table. Without the table no particle
+ever changes colour, which is every rule set of format 1.
+
+```toml
+# A particle of colour `by` within `radius` of one of colour `from` turns it into `to`
+# with this probability per step and per pair; 1.0 is certain.
+[conversion]
+radius = 20.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.2 },
+    { by = 1, from = 2, to = 1, probability = 0.2 },
+    { by = 2, from = 0, to = 2, probability = 0.2 },
+]
+```
+
+- **A rule reads "`by` turns `from` into `to`".** The first rule above: a particle of colour
+  0 in contact with one of colour 1 turns it into colour 0. The particle count never changes,
+  and a converted particle keeps its position and velocity.
+- **Contact is a distance below `radius`.** A distance equal to `radius` is not contact, so a
+  radius of 0 switches every rule off. There is one radius for the whole table.
+- **`radius` is at most `params.r_attract`**, and otherwise follows the rule of a parameter:
+  finite, not negative, not subnormal. Equal to `r_attract` is allowed.
+- **`probability` is per step and per pair.** Each step, every pair in contact that a rule
+  covers is tried once with that chance, so a particle touched by several converters is more
+  likely to turn than one touched by a single converter. `1.0` is certain and `0.0` never
+  converts; a rule with `0.0` is allowed and is a rule that is switched off. The value must be
+  in `[0, 1]`. The chance is per step, not per second.
+- **One rule per (`by`, `from`) pair.** Two rules with the same `by` and the same `from` are
+  an error, whatever their `to`.
+- **`from` and `to` differ.** A rule that turns a colour into itself is an error. `by` may
+  equal `from` (a colour converts its own kind) and `by` may equal `to`, as above.
+- **`by`, `from` and `to` are colours**: integers from 0, below the number of matrix rows.
+- **`rules` has at least one rule.** For a rule set without conversions, leave the table out.
+- All the conversions of a step are decided from the colours at the start of the step. When
+  several converters succeed on one particle, the nearest one decides its new colour.
+- The order of the rules has no effect on the simulation. It is kept when a file is read and
+  written, and error messages number the rules from 0 in that order.
+
+Written out by the code, the table has one rule per line, as above.
+
 ## Error messages
 
 - **Rows and columns in error messages count from 0**, like the colours. `matrix row 1,
@@ -120,17 +175,31 @@ more strongly to colour 1 (0.7), and pushed away by colour 2 (-0.5).
   wrong type is reported with its line and column and the offending line. A missing key is
   named; the line shown is the start of the table it belongs in.
 - A value that is out of range is reported by its place: `matrix row R, column C` for a
-  weight, the parameter's name for a parameter.
+  weight, the parameter's name for a parameter, and `[conversion]:` followed by
+  `conversion radius` or `conversion rule N` (and the key, where one key is at fault) for a
+  conversion. Rules count from 0.
+- A colour of a conversion rule that is negative, or too large to be an integer at all, is a
+  type error with its line. Any other integer is compared with the number of colours and
+  reported with its value, however large.
 - When several things are wrong, one is reported. The checks run in this order:
   1. The TOML syntax, and the `format` key being present and an integer.
-  2. The format version: anything but `1` is `unsupported format N`, whatever else is in the
-     file.
-  3. The other keys: a missing key, an unknown key or table, or a value of the wrong type.
-  4. The number of matrix rows, which must be from 1 to 256.
-  5. The matrix being square: the first row whose length is not the number of rows.
-  6. The weights, reading row by row: the first one outside `[-1, 1]`.
-  7. The parameters, in the order of the table above: the first one that is not allowed.
-  8. The order of the radii.
+  2. The format version: anything but `1` or `2` is `unsupported format N`, whatever else is
+     in the file.
+  3. A `conversion` key in a `format = 1` file: the message says the table needs
+     `format = 2`, whatever is inside the table.
+  4. The other keys: a missing key, an unknown key or table, or a value of the wrong type.
+  5. The number of matrix rows, which must be from 1 to 256.
+  6. The matrix being square: the first row whose length is not the number of rows.
+  7. The weights, reading row by row: the first one outside `[-1, 1]`.
+  8. The parameters, in the order of the table above: the first one that is not allowed.
+  9. The order of the radii.
+  10. The contact radius on its own: finite, not negative, not subnormal.
+  11. The list of conversion rules being empty.
+  12. The conversion rules in the order of the list, and within one rule: `from` equal to
+      `to`, then the probability, then a (`by`, `from`) pair that an earlier rule has.
+  13. The colours of the conversion rules against the number of colours, in the order of the
+      list, and within one rule `by`, `from`, `to`.
+  14. The contact radius being above `r_attract`.
 
   The row count comes before the square check, so 257 rows of one entry each are reported as
   too many rows and not as rows that need 257 entries.
@@ -155,14 +224,34 @@ Two of the cluster metrics are easy to misread:
 
 ## Format version
 
-`format` must be the integer `1`.
+`format` must be the integer `1` or `2`.
 
-- Another integer (`0`, `2`) is rejected with `unsupported format N`. This is checked before
+| Version | Adds |
+|---|---|
+| `1` | The name, the description, the matrix and `[params]`. |
+| `2` | The optional `[conversion]` table. |
+
+- A `format = 2` file without a `[conversion]` table is read, and is the same rule set as the
+  `format = 1` file with the same keys.
+- A `[conversion]` table in a `format = 1` file is an error, and the message says that the
+  `[conversion]` table needs `format = 2`. Change the `format` line to `2`.
+- **A file is written in the lowest version that can express it.** `to_toml`, and so the
+  app's save, writes `format = 1` for a rule set without conversions and `format = 2` for one
+  with them (`gameofme_rules::format_of` gives the version). A rule set without conversions
+  therefore stays readable by every build, and a file read as format 2 without the table is
+  written back as format 1. `gameofme_rules::FORMAT_VERSION` is the newest version read, not
+  the version written.
+- Another integer (`0`, `3`) is rejected with `unsupported format N`. This is checked before
   the other keys, so a file in a newer format reports its version and not its first new key.
 - A value that is not an integer (`1.0`, `1.5`), a string (`"1"`), a negative integer or one
   above 4294967295 is a type error, reported with its line like any other wrong type.
 - `format` must be written before the first table header. A `format = 1` line after
   `[params]` belongs to the `params` table, so the file is reported as missing `format`.
+- **What an older build says.** A build from before format 2 reads only `1`. Given a
+  `format = 2` file, with or without the table, it stops with "unsupported format 2: the
+  `format` key must be 1, the only version this build reads", and loads nothing from the
+  file. It never reports `[conversion]` as an unknown key, because the version is checked
+  first.
 
 **Extension policy.** Unknown keys and tables are errors, so a file that uses any new key or
 table cannot be read by a build that does not know it. Therefore every addition to the

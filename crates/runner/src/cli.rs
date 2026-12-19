@@ -35,6 +35,9 @@ Steps a rule file over several seeds and prints metrics as one JSON document.
   --link-radius R     cluster link distance                                          [0.75 * r_repel]
   --min-cluster N     smallest component counted as a cluster                        [10]
   --jobs N            worker threads                                                 [min(seeds, cores)]
+  --population-every N
+                      also report the count of each colour every N steps, from step 0;
+                      at most 100000 records per seed                                [off]
   --pretty            indent the JSON
   --help
 
@@ -68,6 +71,8 @@ pub struct Options {
     pub min_cluster: Option<usize>,
     /// `--jobs`.
     pub jobs: Option<usize>,
+    /// `--population-every`.
+    pub population_every: Option<u64>,
     /// `--pretty`.
     pub pretty: bool,
 }
@@ -175,6 +180,7 @@ fn settings_from(options: &Options, file_metrics: Option<MetricsConfig>) -> RunS
     settings.jobs = options
         .jobs
         .unwrap_or_else(|| default_jobs(settings.seeds.len()));
+    settings.population_every = options.population_every;
     settings
 }
 
@@ -192,6 +198,7 @@ fn usage_error(error: RunError) -> CliError {
             Setting::Seeds => "--seeds",
             Setting::LinkRadius => "--link-radius",
             Setting::Jobs => "--jobs",
+            Setting::PopulationEvery => "--population-every",
         },
         RunError::Build { .. } => return CliError::failure(error.to_string()),
     };
@@ -205,7 +212,7 @@ fn one_line(message: &str) -> String {
 }
 
 /// The flags that take a value, in the order of the usage text.
-const VALUE_FLAGS: [&str; 9] = [
+const VALUE_FLAGS: [&str; 10] = [
     "--seeds",
     "--steps",
     "--burn-in",
@@ -215,6 +222,7 @@ const VALUE_FLAGS: [&str; 9] = [
     "--link-radius",
     "--min-cluster",
     "--jobs",
+    "--population-every",
 ];
 
 /// The flags that take no value.
@@ -249,6 +257,7 @@ pub fn parse_args(args: &[OsString]) -> Result<Command, String> {
         link_radius: None,
         min_cluster: None,
         jobs: None,
+        population_every: None,
         pretty: false,
     };
 
@@ -320,6 +329,9 @@ pub fn parse_args(args: &[OsString]) -> Result<Command, String> {
             "--link-radius" => options.link_radius = Some(parse_number(value).map_err(named)?),
             "--min-cluster" => options.min_cluster = Some(parse_count(value).map_err(named)?),
             "--jobs" => options.jobs = Some(parse_count(value).map_err(named)?),
+            "--population-every" => {
+                options.population_every = Some(parse_whole(value).map_err(named)?);
+            }
             _ => unreachable!("every value flag is handled"),
         }
     }
@@ -451,6 +463,7 @@ mod tests {
                 link_radius: None,
                 min_cluster: None,
                 jobs: None,
+                population_every: None,
                 pretty: false,
             }
         );
@@ -469,6 +482,7 @@ mod tests {
             link_radius: Some(12.5),
             min_cluster: Some(4),
             jobs: Some(2),
+            population_every: Some(25),
             pretty: true,
         };
         let spaced = options(&[
@@ -491,6 +505,8 @@ mod tests {
             "4",
             "--jobs",
             "2",
+            "--population-every",
+            "25",
             "--pretty",
         ]);
         assert_eq!(spaced, expected);
@@ -506,6 +522,7 @@ mod tests {
             "--link-radius=12.5",
             "--min-cluster=4",
             "--jobs=2",
+            "--population-every=25",
         ]);
         assert_eq!(inline, expected);
     }
@@ -657,6 +674,22 @@ mod tests {
             ),
             (&["a.toml", "--jobs", "many"], &["--jobs", "'many'"]),
             (&["a.toml", "--seeds", "1,1"], &["--seeds", "seed 1"]),
+            (
+                &["a.toml", "--population-every"],
+                &["--population-every", "needs a value"],
+            ),
+            (
+                &["a.toml", "--population-every", "often"],
+                &["--population-every", "'often'"],
+            ),
+            (
+                &["a.toml", "--population-every", "-1"],
+                &["--population-every", "'-1'"],
+            ),
+            (
+                &["a.toml", "--population-every=5", "--population-every", "6"],
+                &["--population-every", "more than once"],
+            ),
         ] {
             let message = error(line);
             for needle in needles {
@@ -731,6 +764,47 @@ mod tests {
         );
         // The usage text names the same cap.
         assert!(USAGE.contains(&format!("at most {}", crate::MAX_STEPS)));
+    }
+
+    #[test]
+    fn the_population_flag_sets_the_setting_and_is_off_without_it() {
+        let settings = |line: &[&str]| settings_from(&options(line), None);
+        assert_eq!(settings(&["a.toml"]).population_every, None);
+        assert_eq!(
+            settings(&["a.toml", "--population-every", "100"]).population_every,
+            Some(100)
+        );
+        // Zero is kept, so that validation can reject it.
+        assert_eq!(
+            settings(&["a.toml", "--population-every=0"]).population_every,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_bad_population_interval_is_a_usage_error_naming_the_flag() {
+        let zero = execute(&args(&["no-such-file.toml", "--population-every", "0"])).unwrap_err();
+        assert_eq!(zero.code, EXIT_USAGE);
+        assert_eq!(
+            zero.message,
+            "--population-every: population_every is 0; it must be at least 1"
+        );
+        let many = execute(&args(&[
+            "no-such-file.toml",
+            "--steps",
+            "100000",
+            "--population-every",
+            "1",
+        ]))
+        .unwrap_err();
+        assert_eq!(many.code, EXIT_USAGE);
+        assert_eq!(
+            many.message,
+            "--population-every: steps 100000 and population_every 1 give 100001 population \
+             records; at most 100000 are allowed, so raise population_every"
+        );
+        // The usage text names the same cap.
+        assert!(USAGE.contains(&format!("at most {}", crate::MAX_POPULATION_RECORDS)));
     }
 
     #[test]

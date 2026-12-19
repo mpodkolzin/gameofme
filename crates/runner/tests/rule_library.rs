@@ -2,6 +2,16 @@
 //! "box" of metric ranges that is separated from every other entry's box, and stays inside
 //! that box when it is run.
 //!
+//! **Static and dynamic entries.** This suite owns the *static* entries: the rule files
+//! without a `[conversion]` table, whose colours never change. A *dynamic* entry (a file whose
+//! rule set has `conversions()`) is told apart by loading it, has no row in [`TARGETS`] and is
+//! not run here: its box is a row of `DYNAMIC` in `tests/dynamic_library.rs`, which checks
+//! population figures instead of these metrics. The two tables are disjoint, and between them
+//! they cover every file but the sample: a static file without a row fails here, a dynamic
+//! file without a row fails there, and a row in the wrong table fails in both. What this
+//! suite still checks for every file, dynamic ones included, is that it loads, is named after
+//! its file, round-trips and has its `## <slug>` section in `rules/LIBRARY.md`.
+//!
 //! The specification is `docs/design/05-rule-library.md`, sections 2.1 to 2.7, with two
 //! amendments to the stability rules of its section 2.2:
 //!
@@ -35,8 +45,9 @@
 //! A third ignored test, `herds_stays_in_its_box_in_the_late_run_on_unseen_seeds`, is a
 //! regression test for one entry on seeds 401-408; see [`HERDS_UNSEEN_LATE`].
 //!
-//! Adding an entry is one new row in [`TARGETS`] next to its file in `rules/`, and one
-//! `## <slug>` section in `rules/LIBRARY.md`.
+//! Adding a static entry is one new row in [`TARGETS`] next to its file in `rules/`, and one
+//! `## <slug>` section in `rules/LIBRARY.md`. For a dynamic entry see the header of
+//! `tests/dynamic_library.rs`.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -75,8 +86,9 @@ const fn at_least(low: f64) -> (f64, f64) {
     (low, f64::INFINITY)
 }
 
-/// The library: one row per file in `rules/` other than `sample.toml`. Bounds are those of
-/// section 2.5 of the design.
+/// The static library: one row per file in `rules/` without a `[conversion]` table, other
+/// than `sample.toml`. Bounds are those of section 2.5 of the design. A file with the table
+/// is a dynamic entry and has its row in `tests/dynamic_library.rs` instead.
 #[rustfmt::skip]
 const TARGETS: &[Target] = &[
     Target { slug: "frost",       speed: at_most(3.0),    clustered: at_most(0.02),  clusters: ANY },
@@ -159,6 +171,40 @@ fn rule_file_stems() -> Vec<String> {
 
 fn rule_path(stem: &str) -> PathBuf {
     rules_dir().join(format!("{stem}.toml"))
+}
+
+/// The stems of the dynamic entries of `rules/`, sorted: the files whose rule set has
+/// conversions. A file that does not load is not listed, so it is treated as static and
+/// `every_rule_file_loads_and_is_named_after_its_file` reports it.
+fn dynamic_stems() -> Vec<String> {
+    rule_file_stems()
+        .into_iter()
+        .filter(|stem| load(&rule_path(stem)).is_ok_and(|file| file.rules.conversions().is_some()))
+        .collect()
+}
+
+/// Checks the split of `rules/` between the two tables, as this suite sees it: no slug of
+/// [`TARGETS`] (given as `slugs`) may be a dynamic entry (`dynamic`, the stems of the files
+/// with a `[conversion]` table), and the sample may not be dynamic either, since nothing
+/// would then check it.
+fn split_failures(slugs: &[&str], dynamic: &[&str]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for slug in slugs {
+        if dynamic.contains(slug) {
+            failures.push(format!(
+                "{slug}: has a row in TARGETS, but rules/{slug}.toml has a [conversion] table: \
+                 it is a dynamic entry, and its row belongs in DYNAMIC in \
+                 crates/runner/tests/dynamic_library.rs"
+            ));
+        }
+    }
+    if dynamic.contains(&SAMPLE) {
+        failures.push(format!(
+            "{SAMPLE}: rules/{SAMPLE}.toml has a [conversion] table; the format sample is \
+             static"
+        ));
+    }
+    failures
 }
 
 /// Panics with every collected failure, one per line, or returns when there is none.
@@ -319,6 +365,25 @@ fn the_directory_check_rejects_strays() {
 }
 
 #[test]
+fn the_split_check_rejects_a_dynamic_entry_in_the_static_table() {
+    let none = Vec::<String>::new();
+    assert_eq!(split_failures(&["frost", "herds"], &[]), none);
+    assert_eq!(split_failures(&["frost", "herds"], &["cycle"]), none);
+    assert_eq!(
+        split_failures(&["frost", "cycle"], &["cycle"]),
+        [
+            "cycle: has a row in TARGETS, but rules/cycle.toml has a [conversion] table: it is a \
+             dynamic entry, and its row belongs in DYNAMIC in \
+             crates/runner/tests/dynamic_library.rs"
+        ]
+    );
+    assert_eq!(
+        split_failures(&["frost"], &["sample"]),
+        ["sample: rules/sample.toml has a [conversion] table; the format sample is static"]
+    );
+}
+
+#[test]
 fn the_directory_and_the_table_agree() {
     let mut expected: Vec<String> = TARGETS
         .iter()
@@ -327,7 +392,18 @@ fn the_directory_and_the_table_agree() {
         .collect();
     expected.sort();
 
-    // Nothing in `rules/` but the rule files of the table, the sample and the two documents.
+    // The dynamic entries are not this table's: `tests/dynamic_library.rs` requires a row for
+    // each. Here they only have to stay out of TARGETS.
+    let dynamic = dynamic_stems();
+    let dynamic: Vec<&str> = dynamic.iter().map(String::as_str).collect();
+    let slugs: Vec<&str> = TARGETS.iter().map(|target| target.slug).collect();
+    fail_if_any(
+        "the split between TARGETS and DYNAMIC",
+        &split_failures(&slugs, &dynamic),
+    );
+
+    // Nothing in `rules/` but the rule files of the table, the dynamic entries, the sample
+    // and the two documents.
     let dir = rules_dir();
     let listing: Vec<(String, bool)> = fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("cannot list {}: {error}", dir.display()))
@@ -339,14 +415,22 @@ fn the_directory_and_the_table_agree() {
             )
         })
         .collect();
-    let stems: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let stems: Vec<&str> = expected
+        .iter()
+        .map(String::as_str)
+        .chain(dynamic.iter().copied())
+        .collect();
     fail_if_any("rules/", &directory_failures(&listing, &stems));
 
     // Sorted lists, not sets: a slug listed twice in the table fails here too.
+    let static_stems: Vec<String> = rule_file_stems()
+        .into_iter()
+        .filter(|stem| !dynamic.contains(&stem.as_str()))
+        .collect();
     assert_eq!(
-        rule_file_stems(),
-        expected,
-        "left: the stems of rules/*.toml; right: the slugs in TARGETS plus {SAMPLE:?}"
+        static_stems, expected,
+        "left: the stems of the rules/*.toml without a [conversion] table; right: the slugs \
+         in TARGETS plus {SAMPLE:?}"
     );
 }
 
@@ -532,6 +616,7 @@ fn rule_file_named_by(heading: &str, known: &BTreeSet<&str>) -> Option<String> {
 
 /// Checks an index against the entries: one `## <slug>` heading per entry, and no other
 /// heading that names a rule file. `known` is every name a heading could mean a file by.
+/// `slugs` are the entries of both kinds: the rows of [`TARGETS`] and the dynamic entries.
 fn index_failures(markdown: &str, slugs: &[&str], known: &BTreeSet<&str>) -> Vec<String> {
     let named: Vec<String> = level_two_headings(markdown)
         .into_iter()
@@ -552,7 +637,8 @@ fn index_failures(markdown: &str, slugs: &[&str], known: &BTreeSet<&str>) -> Vec
         .collect();
     for name in extra {
         failures.push(format!(
-            "{name}: has a `## ` heading but is not an entry in TARGETS"
+            "{name}: has a `## ` heading but is not an entry (a row in TARGETS, or a dynamic \
+             rule file)"
         ));
     }
     failures
@@ -580,9 +666,12 @@ fn the_index_check_reads_headings() {
     assert_eq!(
         index_failures(extra, &slugs, &known),
         [
-            "gone: has a `## ` heading but is not an entry in TARGETS",
-            "sample: has a `## ` heading but is not an entry in TARGETS",
-            "stray: has a `## ` heading but is not an entry in TARGETS",
+            "gone: has a `## ` heading but is not an entry (a row in TARGETS, or a dynamic rule \
+             file)",
+            "sample: has a `## ` heading but is not an entry (a row in TARGETS, or a dynamic \
+             rule file)",
+            "stray: has a `## ` heading but is not an entry (a row in TARGETS, or a dynamic rule \
+             file)",
         ]
     );
 }
@@ -593,7 +682,13 @@ fn the_index_lists_exactly_the_entries() {
     let markdown = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
 
-    let slugs: Vec<&str> = TARGETS.iter().map(|target| target.slug).collect();
+    // An entry of either kind has its section: the static ones and the dynamic ones.
+    let dynamic = dynamic_stems();
+    let slugs: Vec<&str> = TARGETS
+        .iter()
+        .map(|target| target.slug)
+        .chain(dynamic.iter().map(String::as_str))
+        .collect();
     let stems = rule_file_stems();
     let known: BTreeSet<&str> = stems
         .iter()

@@ -19,19 +19,33 @@ why it fits, so the session doubles as a lesson.
 Milestones 1 to 4 are done: the simulation core is tested, the app draws it, neighbour search
 uses a spatial grid, and rule files load in the app and in a headless runner that reports
 metrics. Milestone 5 (the rule library) is built, verified and reviewed, with the window check
-pending: nine entries in `rules/`, indexed with their figures in `rules/LIBRARY.md`, each with
-a box of metric ranges in `crates/runner/tests/rule_library.rs`. A person has not yet looked
-at any of the nine entries. Milestone 6 (interactive controls) is done, built, verified and
-reviewed on 2026-12-15: the app has a text panel showing the matrix and parameters, keys to
-edit them live, randomise, switch library entries, save, pause and single-step. A person
-looked at the window on 2026-12-15 and confirmed that the controls work; the 16 items of the
-checklist (section 3.2 of `docs/design/06-interactive-controls.md`) were not reported one by
-one. That is the latest look at the window, and it does not cover the nine library entries of
-milestone 5. Before it, a person looked on 2026-12-12 and confirmed that the app draws a rule
+pending: nine static entries in `rules/`, indexed with their figures in `rules/LIBRARY.md`,
+each with a box of metric ranges in `crates/runner/tests/rule_library.rs`. A person has not
+yet looked at any of the nine entries. Milestone 6 (interactive controls) is done, built,
+verified and reviewed on 2026-12-15: the app has a text panel showing the matrix and
+parameters, keys to edit them live, randomise, switch library entries, save, pause and
+single-step. A person looked at the window on 2026-12-15 and confirmed that the controls
+work; the 16 items of the checklist (section 3.2 of
+`docs/design/06-interactive-controls.md`) were not reported one by one. That is the latest
+look at the window, and it does not cover the nine library entries of milestone 5.
+Before it, a person looked on 2026-12-12 and confirmed that the app draws a rule
 file (three colours for `rules/sample.toml`, kept across `R`, and `still.toml` coming to
 rest); the full controls checklist of milestone 2 was last run on 2026-12-10. Agents cannot
 see the window, so any change to what is drawn needs a person to look again. Update this
 section as milestones land.
+
+Milestone 7 (dynamic rules) has its first stage built on 2026-12-16 and 2026-12-17, with the
+window check pending: conversion on contact with a fixed particle count. A rule set may carry
+conversion rules ("a particle of colour `by` within a contact radius of one of colour `from`
+turns it into `to` with a probability per step and pair"), rule files carry them as
+`format = 2`, the runner reports per-colour population series and figures on request, and the
+library has its first dynamic entry, `rules/cycle.toml` (three colours in a ring, populations
+rising and falling about every 200 steps), with a box in
+`crates/runner/tests/dynamic_library.rs`. The box holds at the standard settings only (the
+swing shrinks as the particle count grows), and in a very long run a colour can die out for
+good (one seen at about 60,000 steps). The design is `docs/design/07-dynamic-rules.md`.
+Nobody has looked at a converting run in the window. Not built: energy and starvation, and
+per-species traits (design section 9).
 
 - `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
   `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour
@@ -41,17 +55,32 @@ section as milestones land.
   seeded `Rng`; do not add `glam` or `rand` to it. `metrics` measures a state (mean speed,
   kinetic energy, cluster figures from connected components). `Simulation::from_seed` is the
   one way to build from a seed; the runner and the app both use it. `SimError` names the bad
-  field and value.
+  field and value. A `RuleSet` may hold a `ConversionSet` (`conversions()`); `with_matrix`,
+  `with_params` and `with_conversions` give a revalidated copy with one part replaced and
+  every other part kept, and are the way to edit a rule set (`RuleSet::new` gives one with no
+  conversions). The step decides conversions from the colours at the start of the step and
+  applies them after the move; the random draw is a stateless hash of the simulation's chance
+  seed, the step count and the two particle indices (`rng::chance`), so it uses no `Rng`
+  stream. `from_seed` sets the chance seed to the seed. A rule set without conversions takes
+  the same arithmetic as before, which `crates/runner/tests/golden_state.rs` pins as
+  fingerprints of the final state (recorded on one machine; see its header).
 - `crates/rules` (`gameofme-rules`): rule files in TOML: `parse`, `load`, `to_toml`. Uses
   `serde` and `toml`. It checks shape and version only; values are validated by the core. The
   format reference is `rules/README.md`, and `rules/` is the rule library directory.
   `load_dir` lists and loads a directory's rule files, `render_numbered` gives the file name
   and text of a numbered save without touching a file, and `save_numbered` writes the first
-  free `<base>-NNN.toml` and never overwrites.
+  free `<base>-NNN.toml` and never overwrites. A build reads `format` 1 and 2; the
+  `[conversion]` table needs format 2, and the writer emits the lowest version that can
+  express the value (`format_of`), so a rule set without conversions is still written as
+  format 1. A save larger than the 4 MiB load limit is refused.
 - `crates/runner` (`gameofme-runner`, binary `gameofme-run`): steps a rule file over several
   seeds and prints metrics as one JSON document, byte-identical for the same build and
   arguments. `run()` is a library function so later code can score rule sets in-process. Uses
   `serde` and `serde_json`. Third-party dependencies are allowed in these two crates only.
+  With `--population-every N` each run also carries per-colour counts over time and figures
+  from them (`survived`, and per colour amplitude, cycles, period and phase; module
+  `population`), and the summary a survival fraction; without the flag the JSON is unchanged.
+  The figures' known weaknesses are listed in section 6 of the milestone 7 design.
 - `crates/app` (`gameofme`): the Bevy 0.20 front end. It owns a `Simulation` in the `SimState`
   resource, steps it in `FixedUpdate` at 60 Hz (at most 2 steps per frame), and redraws one
   mesh from the core's arrays each frame. Modules: `simulation`, `render`, `camera`, `hud`,
@@ -63,8 +92,13 @@ section as milestones land.
   It contains no simulation logic, and makes three kinds of write to the core: `step()`;
   replacing the whole simulation (`SimState::restart` and `SimState::replace_rules`); and
   `Simulation::set_rules`, only inside `SimState::tweak_rules`. The rule set in force is always
-  `sim.rules()`; an edit builds a whole candidate with `RuleSet::new` and swaps it in. A nudge
-  keeps the particles; a library switch or randomise rebuilds from the current seed at step 0.
+  `sim.rules()`; an edit builds a whole candidate with `RuleSet::with_matrix` or
+  `with_params` (never `RuleSet::new`, which would drop the conversions) and swaps it in. A
+  nudge keeps the particles; a library switch or randomise rebuilds from the current seed at
+  step 0. Every simulation the app builds carries the run's seed as its chance seed, so
+  `Shift+R` replays a converting run exactly. Conversions are kept across nudges, `N`,
+  library switches and saves, are shown read-only in the panel, and cannot be edited with
+  keys; `r_attract` cannot be nudged below the contact radius.
   `--rules PATH` loads a rule file; without it the app draws random rules per seed, as before,
   until the first edit, switch or randomise pins the rules. The library is `rules/`, read once
   at start-up relative to the working directory. The app's tests have `gameofme-runner` as a
@@ -140,9 +174,11 @@ cargo run -p gameofme -- --help             # usage and the key list; opens no w
 cargo run -q --release -p gameofme-runner -- rules/sample.toml   # metrics as JSON, 5 seeds, about 2.5 s
 cargo run -q --release -p gameofme-runner -- rules/sample.toml --seeds 1-3 --steps 500 --burn-in 300 --particles 300 --world 876x493   # quick: same density, about 15 times less work
 cargo run -q --release -p gameofme-runner -- rules/sample.toml --steps 0   # the spawn alone: the no-structure baseline
+cargo run -q --release -p gameofme-runner -- rules/cycle.toml --seeds 1-20 --steps 6000 --burn-in 1000 --population-every 10   # a dynamic entry: per-colour counts over time and their figures
 cargo test                                  # whole workspace
 cargo test -p gameofme-sim                  # core only; fast, does not build Bevy
 cargo test --release -p gameofme-runner --test rule_library -- --ignored --nocapture   # the full-size library suite, ignored by default; about 5 minutes on 8 cores; run it when crates/sim or rules/ changes
+cargo test --release -p gameofme-runner --test dynamic_library -- --ignored --nocapture   # the full-size suite of the dynamic entries (tuning and held-out seeds) and the zero-amplitude control of the static ones; run it when crates/sim or rules/ changes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo check -p gameofme --target wasm32-unknown-unknown   # a gate on every change to the app; proves it compiles for the browser, not that it runs there

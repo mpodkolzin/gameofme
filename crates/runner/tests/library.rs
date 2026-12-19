@@ -706,6 +706,7 @@ fn hand_built_report() -> Report {
                 bin_min: vec![1, 2, 4],
                 mean_count: vec![70.0, 12.5, 0.1],
             },
+            population: None,
         },
         runs: vec![SeedRun {
             seed: 7,
@@ -721,6 +722,7 @@ fn hand_built_report() -> Report {
                 bin_min: vec![1, 2, 4],
                 mean_count: vec![66.0, 12.0, 1e-7],
             },
+            population: None,
         }],
     }
 }

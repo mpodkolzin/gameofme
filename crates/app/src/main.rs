@@ -14,6 +14,8 @@ mod simulation;
 // Added by the verifier: tests only, compiled only for `cargo test`.
 #[cfg(test)]
 mod verifier_m6;
+#[cfg(test)]
+mod verifier_m7;
 
 use bevy::prelude::*;
 use gameofme_sim::RuleSet;
@@ -126,7 +128,8 @@ pub struct AppSetup {
     pub rules: Option<(RuleSet, String)>,
     /// The rule library: every entry the host has that loaded, in the host's order.
     pub library: Vec<LibraryEntry>,
-    /// The first status line: the library report, for example `library: 10 entries`.
+    /// The first status line: the library report, for example `library: 11 entries`, or
+    /// `library: 9 entries, 2 skipped` when some did not load.
     pub status: String,
     /// One line per library entry that was skipped because it did not load. Start-up runs
     /// before there is a logger, so the game logs these once it has one.
@@ -136,8 +139,9 @@ pub struct AppSetup {
 /// What start-up asks `main` to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Launch {
-    /// Open the app with this setup.
-    Run(AppSetup),
+    /// Open the app with this setup. Boxed because the setup is some 200 bytes and `Help` is
+    /// none, which is the size difference clippy's `large_enum_variant` allows and no more.
+    Run(Box<AppSetup>),
     /// Show [`help_text`] and stop.
     Help,
 }
@@ -185,14 +189,14 @@ pub fn setup_from_args(host: &dyn Host) -> Result<Launch, String> {
         }
         Err(message) => format!("no library: {message}"),
     };
-    Ok(Launch::Run(AppSetup {
+    Ok(Launch::Run(Box::new(AppSetup {
         seed: args.seed,
         config: SimConfig::default(),
         rules,
         library,
         status,
         warnings,
-    }))
+    })))
 }
 
 /// The usage line, the arguments and the keys, ending with a line break.
@@ -256,7 +260,7 @@ fn main() -> std::process::ExitCode {
 
     let host = NativeHost::default();
     let setup = match setup_from_args(&host) {
-        Ok(Launch::Run(setup)) => setup,
+        Ok(Launch::Run(setup)) => *setup,
         Ok(Launch::Help) => {
             print!("{}", help_text());
             return ExitCode::SUCCESS;
@@ -632,7 +636,7 @@ mod tests {
 
     fn run_setup(launch: Result<Launch, String>) -> AppSetup {
         match launch {
-            Ok(Launch::Run(setup)) => setup,
+            Ok(Launch::Run(setup)) => *setup,
             other => panic!("expected a setup to run, got {other:?}"),
         }
     }
@@ -653,12 +657,13 @@ mod tests {
         );
     }
 
-    /// The ten rule files of `rules/`, in file-name order.
-    const LIBRARY_NAMES: [&str; 10] = [
+    /// The eleven rule files of `rules/`, in file-name order.
+    const LIBRARY_NAMES: [&str; 11] = [
         "archipelago",
         "boil",
         "chasers",
         "continents",
+        "cycle",
         "drifters",
         "droplets",
         "frost",
@@ -668,9 +673,9 @@ mod tests {
     ];
 
     #[test]
-    fn setup_with_the_native_host_has_the_ten_entry_library() {
+    fn setup_with_the_native_host_has_the_eleven_entry_library() {
         let setup = run_setup(setup_from_args(&native_with_args(&[])));
-        assert_eq!(setup.status, "library: 10 entries");
+        assert_eq!(setup.status, "library: 11 entries");
         assert!(setup.warnings.is_empty(), "{:?}", setup.warnings);
         let names: Vec<&str> = setup.library.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, LIBRARY_NAMES);
@@ -678,7 +683,11 @@ mod tests {
             let path = workspace(&format!("rules/{}.toml", entry.name));
             let file = gameofme_rules::load(path.as_ref()).unwrap();
             assert_eq!(entry.rules, file.rules, "{}", entry.name);
-            let colours = if entry.name == "sample" { 3 } else { 6 };
+            // The sample and the dynamic entry `cycle` have three colours, the rest six.
+            let colours = match entry.name.as_str() {
+                "sample" | "cycle" => 3,
+                _ => 6,
+            };
             assert_eq!(entry.rules.colours(), colours, "{}", entry.name);
         }
         assert_eq!(setup.seed, 1);
@@ -763,6 +772,124 @@ mod tests {
         assert_eq!(rules, herds.rules);
     }
 
+    /// A converting rule file as a host without files holds it: text under a name.
+    const CYCLE_TOML: &str = r#"format = 2
+name = "cycle"
+description = "Three colours; each converts the next on contact."
+matrix = [[0.3, 0.6, -0.4], [-0.4, 0.3, 0.6], [0.6, -0.4, 0.3]]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+[conversion]
+radius = 20.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.2 },
+    { by = 1, from = 2, to = 1, probability = 0.2 },
+    { by = 2, from = 0, to = 2, probability = 0.2 },
+]
+"#;
+
+    #[test]
+    fn rules_with_conversions_reach_the_simulation_with_the_seed_as_chance_seed() {
+        use bevy::input::mouse::AccumulatedMouseScroll;
+        use bevy::time::TimeUpdateStrategy;
+        use bevy::window::PrimaryWindow;
+        use gameofme_sim::{Conversion, Simulation, World as SimWorld, colour_counts};
+
+        use crate::simulation::SimState;
+
+        let host = MemoryHost {
+            args: args(&["--rules", "cycle", "11"]),
+            library: vec![("cycle".to_owned(), CYCLE_TOML.to_owned())],
+            ..MemoryHost::default()
+        };
+        let setup = run_setup(setup_from_args(&host));
+        assert_eq!(setup.seed, 11);
+        let (rules, name) = setup.rules.clone().unwrap();
+        assert_eq!(name, "cycle");
+        let conversions = rules.conversions().expect("start-up kept the conversions");
+        assert_eq!(conversions.radius(), 20.0);
+        assert_eq!(conversions.rules().len(), 3);
+        assert_eq!(
+            conversions.rules()[2],
+            Conversion {
+                by: 2,
+                from: 0,
+                to: 2,
+                probability: 0.2
+            }
+        );
+        // The library entry carries them too.
+        assert_eq!(setup.library.len(), 1);
+        assert_eq!(setup.library[0].rules, rules);
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<ColorMaterial>::default())
+            .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        add_game(&mut app, setup, Box::new(host));
+        app.update();
+
+        let state = app.world().resource::<SimState>();
+        assert_eq!(state.seed, 11);
+        assert_eq!(state.sim.rules(), &rules);
+        assert_eq!(state.rules.as_ref(), Some(&rules));
+        assert_eq!(state.sim.rules().conversions(), rules.conversions());
+        assert_eq!(state.sim.chance_seed(), 11);
+
+        // The run is the one the core builds from that seed, conversions included.
+        let mut twin = Simulation::from_seed(
+            SimWorld::new(1600.0, 900.0).unwrap(),
+            rules.clone(),
+            1000,
+            1.0_f32 / 60.0,
+            11,
+        )
+        .unwrap();
+        let spawned = colour_counts(twin.particles(), 3);
+        while app.world().resource::<SimState>().sim.step_count() < 60 {
+            app.update();
+        }
+        for _ in 0..60 {
+            twin.step();
+        }
+        let state = app.world().resource::<SimState>();
+        assert_eq!(state.sim.particles(), twin.particles());
+        let counts = colour_counts(state.sim.particles(), 3);
+        assert_eq!(counts, colour_counts(twin.particles(), 3));
+        assert_ne!(counts, spawned, "nothing converted in 60 steps");
+        assert_eq!(counts.iter().sum::<u32>(), 1000);
+
+        // The panel shows the block.
+        let world = app.world_mut();
+        let spans: String = world
+            .query::<&TextSpan>()
+            .iter(world)
+            .map(|span| span.0.as_str())
+            .collect();
+        assert!(spans.contains("rules: cycle"), "{spans}");
+        assert!(spans.contains("conversion  radius 20\n"), "{spans}");
+        assert!(spans.contains("   2 + 0 -> 2   p 0.2\n"), "{spans}");
+    }
+
+    #[test]
+    fn the_setup_is_boxed_in_launch_because_it_is_large() {
+        // Clippy's `large_enum_variant` fires above a 200-byte difference between variants,
+        // and the setup was 200 bytes on a 64-bit target when it was boxed.
+        assert_eq!(std::mem::size_of::<Launch>(), std::mem::size_of::<usize>());
+    }
+
     #[test]
     fn setup_with_the_native_host_carries_the_seed_and_the_rule_file() {
         let sample = workspace("rules/sample.toml");
@@ -772,8 +899,8 @@ mod tests {
         let (rules, name) = setup.rules.unwrap();
         assert_eq!(name, "sample");
         assert_eq!(rules.matrix(), &SAMPLE_MATRIX);
-        assert_eq!(setup.library.len(), 10);
-        assert_eq!(setup.status, "library: 10 entries");
+        assert_eq!(setup.library.len(), 11);
+        assert_eq!(setup.status, "library: 11 entries");
     }
 
     #[test]

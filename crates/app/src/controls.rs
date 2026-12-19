@@ -65,7 +65,8 @@ pub enum Action {
     ToggleFocus,
     /// Moves the value under the cursor one step.
     Nudge(Direction, Step),
-    /// New random weights for the same colour count and parameters; restarts at this seed.
+    /// New random weights; the colour count, the parameters and the conversions are kept.
+    /// Restarts at this seed.
     Randomise,
     /// The library entry this many places on, wrapping round; restarts at this seed.
     Library(i32),
@@ -247,8 +248,18 @@ pub fn save_base(origin: &Origin) -> String {
 
 /// The description written into a saved file: where the rules came from, whether they were
 /// edited, and the app's seed. No clock and nothing typed by the user.
-pub fn save_description(origin: &Origin, edited: bool, seed: u64) -> String {
+///
+/// `converts` is whether the rule set being saved has conversions. Random weights have none
+/// of their own, so a random origin that converts is one where `N` kept the conversions of
+/// the rule set before it, and the description says so: the file name (`random-N-NNN.toml`)
+/// does not. The name of that earlier rule set is not kept, so it is not given. A named
+/// origin's description is the same with or without conversions.
+pub fn save_description(origin: &Origin, edited: bool, seed: u64, converts: bool) -> String {
     let from = match origin {
+        Origin::Random { rule_seed } if converts => format!(
+            "random weights (rule seed {rule_seed}) with the conversions of the rule set \
+             before them"
+        ),
         Origin::Random { rule_seed } => format!("random weights (rule seed {rule_seed})"),
         Origin::Named { name } => name.clone(),
     };
@@ -355,8 +366,12 @@ pub fn apply_action(
             };
             let value = value_of(&candidate, target).unwrap_or(f32::NAN);
             if &candidate == state.sim.rules() {
-                // At a limit: nothing to apply, so nothing becomes pinned or edited.
-                controls.status = format!("{what} stays at {value:?}");
+                // At a limit: nothing to apply, so nothing becomes pinned or edited. A limit
+                // the parameter rows do not show is named.
+                controls.status = match edit::limit_reason(state.sim.rules(), target, direction) {
+                    Some(reason) => format!("{what} stays at {value:?} ({reason})"),
+                    None => format!("{what} stays at {value:?}"),
+                };
                 return;
             }
             match state.tweak_rules(candidate) {
@@ -417,7 +432,12 @@ pub fn apply_action(
                 return;
             }
             let base = save_base(&controls.origin);
-            let description = save_description(&controls.origin, controls.edited, state.seed);
+            let description = save_description(
+                &controls.origin,
+                controls.edited,
+                state.seed,
+                rules.conversions().is_some(),
+            );
             match host.save(&base, &description, rules) {
                 Ok(label) => {
                     info!("saved {label}");
@@ -494,7 +514,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::time::TimeUpdateStrategy;
-    use gameofme_sim::{Params, Rng};
+    use gameofme_sim::{Conversion, ConversionSet, Params, Rng};
 
     use super::*;
     use crate::host::{MemoryHost, NativeHost};
@@ -1366,6 +1386,16 @@ mod tests {
     // --- through the app, with key presses ---
 
     fn headless(host: Box<dyn Host>, rules: Option<RuleSet>, library: Vec<LibraryEntry>) -> App {
+        headless_in(small(), host, rules, library)
+    }
+
+    /// [`headless`] with a config of the test's choosing.
+    fn headless_in(
+        config: SimConfig,
+        host: Box<dyn Host>,
+        rules: Option<RuleSet>,
+        library: Vec<LibraryEntry>,
+    ) -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<KeyCode>>()
@@ -1374,7 +1404,7 @@ mod tests {
             .insert_resource(HostRes(host))
             .add_plugins((
                 SimPlugin {
-                    config: small(),
+                    config,
                     seed: SEED,
                     rules: rules.clone(),
                 },
@@ -2080,5 +2110,626 @@ mod tests {
         assert_eq!(state(&app).sim.step_count(), 30);
         assert_eq!(state(&app).sim.particles(), twin.particles());
         assert_eq!(state(&app).sim.rules(), twin.rules());
+    }
+
+    // --- conversions (milestone 7) ---
+
+    /// A converting rule file as text: three colours, each converting the next.
+    const CYCLE_TOML: &str = r#"format = 2
+name = "cycle"
+description = "Three colours; each converts the next on contact."
+
+matrix = [
+    [ 0.3,  0.6, -0.4],
+    [-0.4,  0.3,  0.6],
+    [ 0.6, -0.4,  0.3],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+[conversion]
+radius = 20.0
+rules = [
+    { by = 0, from = 1, to = 0, probability = 0.2 },
+    { by = 1, from = 2, to = 1, probability = 0.2 },
+    { by = 2, from = 0, to = 2, probability = 0.2 },
+]
+"#;
+
+    /// A three-colour rule file without conversions.
+    const PLAIN_TOML: &str = r#"format = 1
+name = "plain"
+description = "Three colours, no conversions."
+
+matrix = [
+    [ 0.4,  0.7, -0.5],
+    [-0.5,  0.4,  0.7],
+    [ 0.7, -0.5,  0.4],
+]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+"#;
+
+    /// The rule set of [`CYCLE_TOML`], checked against values written out here.
+    fn cycle() -> RuleSet {
+        let rules = gameofme_rules::parse(CYCLE_TOML).unwrap().rules;
+        let conversions = rules.conversions().expect("the cycle converts");
+        assert_eq!(conversions.radius(), 20.0);
+        let expected: Vec<Conversion> = [(0, 1, 0), (1, 2, 1), (2, 0, 2)]
+            .into_iter()
+            .map(|(by, from, to)| Conversion {
+                by,
+                from,
+                to,
+                probability: 0.2,
+            })
+            .collect();
+        assert_eq!(conversions.rules(), expected);
+        rules
+    }
+
+    /// A host without files whose library is `plain`, then `cycle`.
+    fn converting_host(args: &[&str]) -> MemoryHost {
+        MemoryHost {
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            library: vec![
+                ("plain".to_owned(), PLAIN_TOML.to_owned()),
+                ("cycle".to_owned(), CYCLE_TOML.to_owned()),
+            ],
+            ..MemoryHost::default()
+        }
+    }
+
+    /// The library as start-up reads it from [`converting_host`]: `plain`, then `cycle`.
+    fn converting_library() -> Vec<LibraryEntry> {
+        let crate::Launch::Run(setup) = crate::setup_from_args(&converting_host(&[])).unwrap()
+        else {
+            panic!("no arguments ask for a run");
+        };
+        assert_eq!(setup.status, "library: 2 entries");
+        setup.library.clone()
+    }
+
+    /// A small world at about the default density times seven, so that particles are in
+    /// contact from the first steps and colours change at once.
+    fn dense() -> SimConfig {
+        SimConfig {
+            world_width: 400.0,
+            world_height: 225.0,
+            particles: 200,
+            ..SimConfig::default()
+        }
+    }
+
+    fn counts(state: &SimState) -> Vec<u32> {
+        gameofme_sim::colour_counts(state.sim.particles(), state.sim.rules().colours())
+    }
+
+    /// What `--rules <file> <seed>` builds in `config`: the core's own constructor.
+    fn from_seed(config: &SimConfig, rules: &RuleSet, seed: u64) -> gameofme_sim::Simulation {
+        gameofme_sim::Simulation::from_seed(
+            gameofme_sim::World::new(config.world_width, config.world_height).unwrap(),
+            rules.clone(),
+            config.particles,
+            1.0_f32 / 60.0,
+            seed,
+        )
+        .unwrap()
+    }
+
+    /// The colours of every particle after each of steps `0..=steps`.
+    fn colour_history(mut sim: gameofme_sim::Simulation, steps: u64) -> Vec<Vec<u8>> {
+        let mut history = vec![sim.particles().colours().to_vec()];
+        for _ in 0..steps {
+            sim.step();
+            history.push(sim.particles().colours().to_vec());
+        }
+        history
+    }
+
+    /// Runs the app at one step per frame until `steps` steps are taken and returns the
+    /// colours after each of steps `0..=steps`. The simulation must be at step 0.
+    fn app_colour_history(app: &mut App, steps: u64) -> Vec<Vec<u8>> {
+        assert_eq!(state(app).sim.step_count(), 0);
+        let mut history = vec![state(app).sim.particles().colours().to_vec()];
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        while state(app).sim.step_count() < steps {
+            let before = state(app).sim.step_count();
+            app.update();
+            let now = state(app).sim.step_count();
+            assert!(now <= before + 1, "more than one step in a frame");
+            if now > before {
+                history.push(state(app).sim.particles().colours().to_vec());
+            }
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        history
+    }
+
+    #[test]
+    fn a_library_switch_carries_the_conversions_there_away_and_back() {
+        let cycle = cycle();
+        let plain = gameofme_rules::parse(PLAIN_TOML).unwrap().rules;
+        let mut state = state_with(None);
+        let mut controls = controls_for(&state, converting_library());
+        let host = MemoryHost::default();
+        assert_eq!(state.sim.rules().conversions(), None);
+
+        apply_action(&mut state, &mut controls, &host, Action::Library(1));
+        assert_eq!(state.sim.rules(), &plain);
+        assert_eq!(state.sim.rules().conversions(), None);
+
+        // There.
+        apply_action(&mut state, &mut controls, &host, Action::Library(1));
+        assert_eq!(controls.status, "library: cycle (2 of 2)");
+        assert_eq!(state.sim.rules(), &cycle);
+        assert_eq!(state.sim.rules().conversions(), cycle.conversions());
+        assert_eq!(state.rules.as_ref(), Some(&cycle));
+        assert_eq!(state.sim.step_count(), 0);
+        assert_eq!(state.sim.chance_seed(), SEED);
+        assert_pinned_rules_are_in_force(&state);
+
+        // Away: the conversions do not stick to the next entry.
+        apply_action(&mut state, &mut controls, &host, Action::Library(-1));
+        assert_eq!(state.sim.rules(), &plain);
+        assert_eq!(state.sim.rules().conversions(), None);
+        assert_eq!(state.rules.as_ref(), Some(&plain));
+
+        // And back, by wrapping round the other way.
+        apply_action(&mut state, &mut controls, &host, Action::Library(-1));
+        assert_eq!(controls.library_index, Some(1));
+        assert_eq!(state.sim.rules(), &cycle);
+        assert_eq!(state.rules.as_ref(), Some(&cycle));
+        assert_eq!(state.sim.chance_seed(), SEED);
+        assert_pinned_rules_are_in_force(&state);
+    }
+
+    #[test]
+    fn nudges_and_randomise_keep_the_conversions_of_a_library_entry() {
+        let cycle = cycle();
+        let mut state = state_with(None);
+        let mut controls = controls_for(&state, converting_library());
+        let host = MemoryHost::default();
+        apply_action(&mut state, &mut controls, &host, Action::Library(2));
+        assert_eq!(state.sim.rules(), &cycle);
+        state.sim.step();
+        let particles = state.sim.particles().clone();
+
+        // A weight.
+        apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Coarse));
+        assert_eq!(controls.status, "force on colour 0 from colour 0 = 0.4");
+        assert_eq!(state.sim.rules().matrix()[0], 0.4);
+        assert_eq!(state.sim.rules().matrix()[1..], cycle.matrix()[1..]);
+        assert_eq!(state.sim.rules().params(), cycle.params());
+        assert_eq!(state.sim.rules().conversions(), cycle.conversions());
+
+        // Every parameter, down the list.
+        apply_action(&mut state, &mut controls, &host, Action::ToggleFocus);
+        for field in ParamField::ALL {
+            assert_eq!(controls.cursor, Target::Param(field));
+            let before = field.get(state.sim.rules().params());
+            apply_action(&mut state, &mut controls, &host, Action::Nudge(Down, Fine));
+            assert_ne!(field.get(state.sim.rules().params()), before, "{field:?}");
+            assert_eq!(state.sim.rules().conversions(), cycle.conversions());
+            apply_action(
+                &mut state,
+                &mut controls,
+                &host,
+                Action::MoveCursor { dx: 0, dy: 1 },
+            );
+        }
+        // Nudges keep the particles, the step count and the chance seed.
+        assert_eq!(state.sim.particles(), &particles);
+        assert_eq!(state.sim.step_count(), 1);
+        assert_eq!(state.sim.chance_seed(), SEED);
+        assert!(controls.edited);
+        assert_pinned_rules_are_in_force(&state);
+        let nudged = state.sim.rules().clone();
+
+        // `N`, twice because of the unsaved edits: new weights, everything else kept.
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(controls.status, UNSAVED_STATUS);
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(controls.status, "random weights, rule seed 8");
+        let drawn = RuleSet::random(3, *nudged.params(), &mut Rng::new(8)).unwrap();
+        assert_eq!(state.sim.rules().matrix(), drawn.matrix());
+        assert_eq!(state.sim.rules().params(), nudged.params());
+        assert_eq!(state.sim.rules().conversions(), cycle.conversions());
+        assert_eq!(state.sim.step_count(), 0);
+        assert_eq!(state.sim.chance_seed(), SEED);
+        assert_pinned_rules_are_in_force(&state);
+
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(controls.status, "random weights, rule seed 9");
+        assert_eq!(state.sim.rules().conversions(), cycle.conversions());
+    }
+
+    #[test]
+    fn randomise_without_conversions_draws_what_it_drew_before_conversions_existed() {
+        // The weights `N` gives are those of `RuleSet::random` for the rule seed, and the
+        // whole rule set equals it: nothing else was added.
+        let mut state = state_with(Some(three_colours()));
+        let mut controls = controls_for(&state, Vec::new());
+        let host = MemoryHost::default();
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        let expected = RuleSet::random(3, Params::default(), &mut Rng::new(8)).unwrap();
+        assert_eq!(state.sim.rules(), &expected);
+        assert_eq!(state.sim.rules().conversions(), None);
+    }
+
+    #[test]
+    fn r_attract_nudged_down_stops_at_the_contact_radius_like_any_other_limit() {
+        let tight = Params {
+            r_peak: 30.0,
+            r_attract: 45.0,
+            ..Params::default()
+        };
+        let rules = cycle().with_params(tight).unwrap();
+        let rules = rules
+            .with_conversions(Some(
+                ConversionSet::new(40.0, rules.conversions().unwrap().rules().to_vec()).unwrap(),
+            ))
+            .unwrap();
+        let mut state = state_with(Some(rules.clone()));
+        let mut controls = controls_for(&state, Vec::new());
+        let host = MemoryHost::default();
+        controls.cursor = Target::Param(ParamField::RAttract);
+
+        apply_action(
+            &mut state,
+            &mut controls,
+            &host,
+            Action::Nudge(Down, Coarse),
+        );
+        assert_eq!(controls.status, "r_attract = 40.0");
+        assert_eq!(state.sim.rules().params().r_attract, 40.0);
+        let at_limit = state.sim.rules().clone();
+        assert_eq!(at_limit.conversions(), rules.conversions());
+
+        for step in [Coarse, Fine] {
+            apply_action(&mut state, &mut controls, &host, Action::Nudge(Down, step));
+            // The wording of a limit, not the core's refusal, and it says which limit:
+            // `r_peak` is 30, so the parameter rows alone do not explain a stop at 40.
+            assert_eq!(
+                controls.status,
+                "r_attract stays at 40.0 (the conversion radius)"
+            );
+            assert_eq!(state.sim.rules(), &at_limit);
+        }
+        // `r_peak` is still free below it, and `r_attract` goes back up.
+        apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Fine));
+        assert_eq!(controls.status, "r_attract = 41.0");
+        assert_pinned_rules_are_in_force(&state);
+    }
+
+    #[test]
+    fn a_stop_at_r_peak_or_at_any_other_limit_gives_no_reason() {
+        // The cycle as it is: the contact radius (20) is below `r_peak` (50), so `r_attract`
+        // stops at `r_peak` and the status is what it is without conversions.
+        for rules in [cycle(), three_colours()] {
+            let mut state = state_with(Some(rules));
+            let mut controls = controls_for(&state, Vec::new());
+            let host = MemoryHost::default();
+            controls.cursor = Target::Param(ParamField::RAttract);
+            for _ in 0..5 {
+                apply_action(
+                    &mut state,
+                    &mut controls,
+                    &host,
+                    Action::Nudge(Down, Coarse),
+                );
+            }
+            assert_eq!(state.sim.rules().params().r_attract, 50.0);
+            apply_action(
+                &mut state,
+                &mut controls,
+                &host,
+                Action::Nudge(Down, Coarse),
+            );
+            assert_eq!(controls.status, "r_attract stays at 50.0");
+
+            // The other limits of a converting rule set read as before too.
+            controls.cursor = Target::Param(ParamField::RPeak);
+            apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Coarse));
+            assert_eq!(controls.status, "r_peak stays at 50.0");
+            controls.cursor = Target::Param(ParamField::RAttract);
+            for _ in 0..50 {
+                apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Coarse));
+            }
+            apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Coarse));
+            assert_eq!(controls.status, "r_attract stays at 300.0");
+        }
+    }
+
+    #[test]
+    fn a_save_after_n_on_a_converting_rule_set_says_the_conversions_were_kept() {
+        let cycle = cycle();
+        let mut state = state_with(Some(cycle.clone()));
+        let mut controls = controls_for(&state, Vec::new());
+        controls.origin = Origin::Named {
+            name: "cycle".to_owned(),
+        };
+        let host = MemoryHost::default();
+
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_eq!(controls.origin, Origin::Random { rule_seed: 8 });
+        assert_eq!(state.sim.rules().conversions(), cycle.conversions());
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+
+        // The file name scheme is unchanged; the description carries what the name cannot.
+        assert_eq!(controls.status, "saved memory:random-8-001.toml");
+        let saved = host.saved();
+        assert_eq!(saved[0].0, "random-8-001.toml");
+        let file = gameofme_rules::parse(&saved[0].1).unwrap();
+        assert_eq!(file.name, "random-8-001");
+        assert_eq!(
+            file.description,
+            "Saved from the gameofme app. Started from random weights (rule seed 8) with the \
+             conversions of the rule set before them. App seed 7."
+        );
+        assert_eq!(file.rules.conversions(), cycle.conversions());
+
+        // Edited by hand afterwards: both facts are in the description.
+        apply_action(&mut state, &mut controls, &host, Action::Nudge(Up, Coarse));
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+        let saved = host.saved();
+        assert_eq!(saved[1].0, "random-8-002.toml");
+        assert_eq!(
+            gameofme_rules::parse(&saved[1].1).unwrap().description,
+            "Saved from the gameofme app. Started from random weights (rule seed 8) with the \
+             conversions of the rule set before them, then edited by hand. App seed 7."
+        );
+    }
+
+    #[test]
+    fn the_description_of_a_save_mentions_conversions_for_a_random_origin_only() {
+        let random = Origin::Random { rule_seed: 9 };
+        let named = Origin::Named {
+            name: "cycle".to_owned(),
+        };
+        assert_eq!(
+            save_description(&random, false, 7, false),
+            "Saved from the gameofme app. Started from random weights (rule seed 9). App seed 7."
+        );
+        assert_eq!(
+            save_description(&random, false, 7, true),
+            "Saved from the gameofme app. Started from random weights (rule seed 9) with the \
+             conversions of the rule set before them. App seed 7."
+        );
+        // A named origin's conversions are its own: nothing to add.
+        for converts in [false, true] {
+            assert_eq!(
+                save_description(&named, true, 7, converts),
+                "Saved from the gameofme app. Started from cycle, then edited by hand. App \
+                 seed 7."
+            );
+        }
+    }
+
+    #[test]
+    fn a_rule_set_too_large_to_load_again_is_not_saved_and_the_status_says_why() {
+        // Every `(by, from)` pair of 256 colours with nine-digit probabilities: 4,570,836
+        // bytes of text with this save's description, against the 4,194,304 a rule file
+        // may have.
+        let list: Vec<Conversion> = (0..256usize)
+            .flat_map(|by| (0..256usize).map(move |from| (by, from)))
+            .map(|(by, from)| Conversion {
+                by,
+                from,
+                to: (from + 1) % 256,
+                probability: 0.123_456_79,
+            })
+            .collect();
+        let rules = RuleSet::new(256, vec![0.5; 256 * 256], Params::default())
+            .unwrap()
+            .with_conversions(Some(ConversionSet::new(20.0, list).unwrap()))
+            .unwrap();
+        let mut state = state_with(Some(rules.clone()));
+        let mut controls = controls_for(&state, Vec::new());
+        let host = MemoryHost::default();
+
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+        assert_eq!(
+            controls.status,
+            "save failed: the text written for start-001 is too large: 4570836 bytes; a rule \
+             file may be at most 4194304 bytes, so it could not be loaded again and is not saved"
+        );
+        assert!(host.saved().is_empty());
+        assert_eq!(controls.last_saved, None);
+        assert_eq!(state.sim.rules(), &rules);
+    }
+
+    #[test]
+    fn s_after_a_nudge_saves_the_conversions_and_the_text_parses_back_equal() {
+        let cycle = cycle();
+        let host = MemoryHost::default();
+        let mut app = headless(Box::new(host.clone()), None, converting_library());
+        tap(&mut app, &[KeyCode::BracketRight]);
+        tap(&mut app, &[KeyCode::BracketRight]);
+        assert_eq!(state(&app).sim.rules(), &cycle);
+        tap(&mut app, &[KeyCode::Equal]);
+        tap(&mut app, &[KeyCode::KeyS]);
+
+        assert_eq!(controls(&app).status, "saved memory:cycle-001.toml");
+        let saved = host.saved();
+        assert_eq!(saved.len(), 1);
+        let (file_name, text) = &saved[0];
+        assert_eq!(file_name, "cycle-001.toml");
+        assert!(text.contains("\nformat = 2\n"), "{text}");
+        assert!(text.contains("\n[conversion]\n"), "{text}");
+        assert!(text.contains("radius = 20.0"), "{text}");
+        assert!(
+            text.contains("{ by = 2, from = 0, to = 2, probability = 0.2 }"),
+            "{text}"
+        );
+        let file = gameofme_rules::parse(text).unwrap();
+        assert_eq!(&file.rules, state(&app).sim.rules());
+        assert_eq!(file.rules.conversions(), cycle.conversions());
+        assert_ne!(file.rules, cycle, "the nudge is in the save");
+        assert_eq!(file.rules.matrix()[0], 0.4);
+        assert_eq!(gameofme_rules::format_of(&file.rules), 2);
+
+        // A save of the same entry without its conversions would be format 1: the table is
+        // what makes the difference.
+        tap(&mut app, &[KeyCode::BracketLeft]);
+        tap(&mut app, &[KeyCode::KeyS]);
+        let saved = host.saved();
+        assert_eq!(saved[1].0, "plain-001.toml");
+        assert!(!saved[1].1.contains("[conversion]"));
+        assert!(saved[1].1.contains("\nformat = 1\n"));
+    }
+
+    #[test]
+    fn from_random_rules_a_converting_entry_takes_the_run_s_seed_as_chance_seed() {
+        let cycle = cycle();
+        let config = dense();
+        let host = Box::new(MemoryHost::default());
+        let mut app = headless_in(config, host, None, converting_library());
+        assert!(state(&app).rules.is_none(), "random-rules mode");
+        assert_eq!(state(&app).sim.chance_seed(), SEED);
+
+        // `]` twice: the switch itself rebuilds at the current seed.
+        tap(&mut app, &[KeyCode::BracketRight]);
+        tap(&mut app, &[KeyCode::BracketRight]);
+        assert_eq!(state(&app).sim.rules(), &cycle);
+        assert_eq!(state(&app).seed, SEED);
+        assert_eq!(state(&app).sim.chance_seed(), SEED);
+        let steps = 60;
+        let seven = app_colour_history(&mut app, steps);
+        assert_eq!(
+            seven,
+            colour_history(from_seed(&config, &cycle, SEED), steps)
+        );
+
+        // `R`: the next seed, and its own conversion history.
+        tap(&mut app, &[KeyCode::KeyR]);
+        assert_eq!(state(&app).seed, 8);
+        assert_eq!(state(&app).sim.rules(), &cycle);
+        assert_eq!(state(&app).sim.chance_seed(), 8);
+        let eight = app_colour_history(&mut app, steps);
+        assert_eq!(eight, colour_history(from_seed(&config, &cycle, 8), steps));
+        assert_ne!(eight[0], eight[steps as usize], "no colour changed");
+        assert_ne!(eight, seven);
+        // The chance seed is what the run's seed, and not 0 or the seed before, gives: the
+        // same spawn with another chance seed converts other particles.
+        for other in [0, SEED] {
+            let twin = from_seed(&config, &cycle, 8).with_chance_seed(other);
+            assert_eq!(twin.particles().colours(), &eight[0][..]);
+            assert_ne!(colour_history(twin, steps), eight, "chance seed {other}");
+        }
+
+        // `Shift+R`: the same colours, step for step.
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyR]);
+        assert_eq!(state(&app).seed, 8);
+        assert_eq!(state(&app).sim.chance_seed(), 8);
+        assert_eq!(app_colour_history(&mut app, steps), eight);
+
+        // The next seed again has a history of its own.
+        tap(&mut app, &[KeyCode::KeyR]);
+        assert_eq!(state(&app).sim.chance_seed(), 9);
+        let nine = app_colour_history(&mut app, steps);
+        assert_eq!(nine, colour_history(from_seed(&config, &cycle, 9), steps));
+        assert_ne!(nine, eight);
+    }
+
+    #[test]
+    fn a_converting_rule_set_in_the_app_reproduces_the_core_and_the_runner() {
+        let cycle = cycle();
+        let config = dense();
+        let steps: u64 = 120;
+        let host = Box::new(MemoryHost::default());
+        let mut app = headless_in(config, host, Some(cycle.clone()), Vec::new());
+        assert_eq!(state(&app).sim.chance_seed(), SEED);
+
+        // The reference: `Simulation::from_seed`, stepped directly.
+        let mut twin = from_seed(&config, &cycle, SEED);
+        let mut expected = vec![gameofme_sim::colour_counts(twin.particles(), 3)];
+        for _ in 0..steps {
+            twin.step();
+            expected.push(gameofme_sim::colour_counts(twin.particles(), 3));
+        }
+        assert_ne!(expected[0], expected[steps as usize], "nothing converted");
+        assert!(
+            expected
+                .iter()
+                .all(|counts| counts.iter().sum::<u32>() == 200)
+        );
+
+        // The app: run, pause, single-step, wait, resume. Every state it passes through is
+        // recorded under its step count.
+        let mut seen = std::collections::BTreeMap::new();
+        let mut record = |app: &App| {
+            let state = state(app);
+            let step = state.sim.step_count();
+            let now = counts(state);
+            assert_eq!(now, expected[step as usize], "step {step}");
+            seen.insert(step, now);
+        };
+        record(&app);
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        while state(&app).sim.step_count() < 40 {
+            app.update();
+            record(&app);
+        }
+        tap(&mut app, &[KeyCode::Space]);
+        record(&app);
+        assert!(state(&app).paused);
+        let paused_at = state(&app).sim.step_count();
+        for _ in 0..5 {
+            app.update();
+            record(&app);
+        }
+        assert_eq!(state(&app).sim.step_count(), paused_at);
+        for press in 1..=7 {
+            tap(&mut app, &[KeyCode::Period]);
+            record(&app);
+            assert_eq!(state(&app).sim.step_count(), paused_at + press);
+            app.update();
+            record(&app);
+        }
+        tap(&mut app, &[KeyCode::Space]);
+        record(&app);
+        assert!(!state(&app).paused);
+        while state(&app).sim.step_count() < steps {
+            app.update();
+            record(&app);
+        }
+        assert_eq!(seen.len() as u64, steps + 1, "every step was seen");
+        assert_eq!(state(&app).sim.particles(), twin.particles());
+        assert_eq!(state(&app).generation, 0);
+
+        // The runner, for the same seed, rules, particle count and world.
+        let settings = gameofme_runner::RunSettings {
+            world: (config.world_width, config.world_height),
+            particles: config.particles,
+            steps,
+            burn_in: 60,
+            seeds: vec![SEED],
+            population_every: Some(10),
+            ..gameofme_runner::RunSettings::defaults_for(&cycle)
+        };
+        let report = gameofme_runner::run(&cycle, &settings).unwrap();
+        let population = report.runs[0].population.as_ref().unwrap();
+        assert_eq!(population.every, 10);
+        assert_eq!(population.counts.len(), 3);
+        for (colour, series) in population.counts.iter().enumerate() {
+            assert_eq!(series.len(), 13);
+            for (record, &count) in series.iter().enumerate() {
+                let step = record as u64 * 10;
+                assert_eq!(count, seen[&step][colour], "colour {colour}, step {step}");
+            }
+        }
     }
 }

@@ -37,24 +37,25 @@ pub const MAX_STEPS_PER_FRAME: u32 = 2;
 ///
 /// Rules are drawn before the spawn, so the rule set for a seed does not depend on the
 /// particle count.
+///
+/// The chance seed is `seed`, as [`Simulation::from_seed`] sets it. Random rules have no
+/// conversions, so it decides nothing here; it is set so that no simulation the app builds
+/// is left on the core's default of 0, whatever rules are swapped into it later.
 pub fn build_simulation(config: &SimConfig, seed: u64) -> Result<Simulation, SimError> {
     let world = SimWorld::new(config.world_width, config.world_height)?;
     let mut rng = Rng::new(seed);
     let rules = RuleSet::random(config.colours, Params::default(), &mut rng)?;
     let particles = Particles::spawn_uniform(&world, config.particles, config.colours, &mut rng)?;
-    Simulation::new(
-        world,
-        rules,
-        particles,
-        (1.0 / config.steps_per_second) as f32,
-    )
+    let dt = (1.0 / config.steps_per_second) as f32;
+    Ok(Simulation::new(world, rules, particles, dt)?.with_chance_seed(seed))
 }
 
 /// Builds a simulation that runs the given rules, from a config and a seed.
 ///
-/// The colour count is the rule set's; `config.colours` is ignored. The seed only places the
-/// particles, through [`Simulation::from_seed`], so for one seed the spawn differs from
-/// [`build_simulation`]'s, which draws its random rules from the same generator first.
+/// The colour count is the rule set's; `config.colours` is ignored. The seed places the
+/// particles and is the chance seed of the conversions, both through
+/// [`Simulation::from_seed`]. For one seed the spawn differs from [`build_simulation`]'s,
+/// which draws its random rules from the same generator first.
 pub fn build_simulation_with_rules(
     config: &SimConfig,
     seed: u64,
@@ -1047,5 +1048,111 @@ mod tests {
         assert_eq!(state.seed, 7);
         assert_eq!(state.generation, 0);
         assert_eq!(state.sim.step_count(), 5);
+    }
+
+    // --- the chance seed (milestone 7) ---
+
+    /// Six colours with random weights and certain conversions round a cycle of three.
+    fn converting_six() -> RuleSet {
+        use gameofme_sim::{Conversion, ConversionSet};
+
+        let rule = |by, from, to| Conversion {
+            by,
+            from,
+            to,
+            probability: 0.5,
+        };
+        let conversions =
+            ConversionSet::new(30.0, vec![rule(0, 1, 0), rule(1, 2, 1), rule(2, 0, 2)]).unwrap();
+        RuleSet::random(6, Params::default(), &mut Rng::new(99))
+            .unwrap()
+            .with_conversions(Some(conversions))
+            .unwrap()
+    }
+
+    /// Small and dense, so particles are in contact from the first step.
+    fn dense() -> SimConfig {
+        SimConfig {
+            world_width: 300.0,
+            world_height: 300.0,
+            particles: 200,
+            ..SimConfig::default()
+        }
+    }
+
+    #[test]
+    fn both_builders_set_the_chance_seed_to_the_seed() {
+        for seed in [0, 1, 7, u64::MAX] {
+            assert_eq!(
+                build_simulation(&small(), seed).unwrap().chance_seed(),
+                seed
+            );
+            let with_rules = build_simulation_with_rules(&small(), seed, &three_colours());
+            assert_eq!(with_rules.unwrap().chance_seed(), seed);
+        }
+    }
+
+    #[test]
+    fn the_chance_seed_follows_the_seed_through_every_replacement() {
+        let mut app = headless();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        assert_eq!(state(&app).sim.chance_seed(), 7);
+
+        // Random rules, restarted by key.
+        tap(&mut app, &[KeyCode::KeyR]);
+        assert_eq!(state(&app).seed, 8);
+        assert_eq!(state(&app).sim.chance_seed(), 8);
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyR]);
+        assert_eq!(state(&app).sim.chance_seed(), 8);
+
+        // A live edit keeps the simulation and so its chance seed.
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        assert_eq!(state_mut.tweak_rules(converting_six()), Ok(()));
+        assert_eq!(state_mut.sim.chance_seed(), 8);
+
+        // Pinned rules, restarted and replaced.
+        tap(&mut app, &[KeyCode::KeyR]);
+        assert_eq!(state(&app).seed, 9);
+        assert_eq!(state(&app).sim.chance_seed(), 9);
+        let mut state_mut = app.world_mut().resource_mut::<SimState>();
+        assert_eq!(state_mut.replace_rules(three_colours()), Ok(()));
+        assert_eq!(state_mut.sim.chance_seed(), 9);
+        assert_eq!(state_mut.restart(20), Ok(()));
+        assert_eq!(state_mut.sim.chance_seed(), 20);
+    }
+
+    #[test]
+    fn converting_rules_swapped_into_a_random_rules_run_convert_by_the_run_s_seed() {
+        // Random-rules mode is the one builder that does not go through `from_seed`. Rules
+        // with conversions can only reach its simulation through `tweak_rules`; the draws
+        // must then be the seed's, not those of the core's default chance seed of 0.
+        let rules = converting_six();
+        let config = dense();
+        let colours_after = |seed: u64, chance_seed: Option<u64>| {
+            let mut state = SimState {
+                sim: build_simulation(&config, seed).unwrap(),
+                seed,
+                config,
+                rules: None,
+                paused: false,
+                generation: 0,
+            };
+            if let Some(chance_seed) = chance_seed {
+                state.sim = state.sim.with_chance_seed(chance_seed);
+            }
+            let spawned = state.sim.particles().colours().to_vec();
+            state.tweak_rules(rules.clone()).unwrap();
+            for _ in 0..20 {
+                state.sim.step();
+            }
+            let after = state.sim.particles().colours().to_vec();
+            assert_ne!(after, spawned, "nothing converted");
+            after
+        };
+        let app = colours_after(5, None);
+        assert_eq!(app, colours_after(5, None), "the same seed replays");
+        assert_eq!(app, colours_after(5, Some(5)));
+        assert_ne!(app, colours_after(5, Some(0)), "the chance seed is not 0");
+        assert_ne!(app, colours_after(6, None));
     }
 }

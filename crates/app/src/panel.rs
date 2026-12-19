@@ -21,6 +21,9 @@ pub const MATRIX_WINDOW: usize = 8;
 /// The gap between the parts of the first line.
 const GAP: &str = "     ";
 
+/// The most conversion rules listed; the rest are counted on one more line.
+pub const CONVERSIONS_SHOWN: usize = 6;
+
 /// The two lines of keys at the bottom of the panel.
 pub const KEY_LINES: [&str; 2] = [
     "arrows move | Tab matrix/params | -/= change (Shift fine) | N random | [ ] library",
@@ -148,6 +151,12 @@ fn status_style(status: &str) -> SpanStyle {
 ///
 /// The step count is part of the model only while paused, so a running simulation leaves
 /// the model unchanged from frame to frame.
+///
+/// A rule set with conversions has a read-only block after the parameters: the contact
+/// radius, then at most [`CONVERSIONS_SHOWN`] rules as `by + from -> to   p probability` in
+/// file order, with the three colours in their species colours. It shows the rules, never
+/// the particles' colours, so it too stays the same while the simulation runs. Without
+/// conversions nothing is added.
 pub fn panel_model(state: &SimState, controls: &Controls) -> PanelModel {
     use SpanStyle::{Dim, Negative, Plain, Positive, Species};
 
@@ -238,6 +247,30 @@ pub fn panel_model(state: &SimState, controls: &Controls) -> PanelModel {
             controls.cursor == Target::Param(field),
         );
         model.push("\n", Plain);
+    }
+
+    // The conversions, read-only: no cursor reaches them.
+    if let Some(conversions) = rules.conversions() {
+        model.push(
+            &format!("conversion  radius {}\n", conversions.radius()),
+            Plain,
+        );
+        let listed = conversions.rules();
+        for rule in listed.iter().take(CONVERSIONS_SHOWN) {
+            // A rule's colours are below the colour count, which is at most 256.
+            let species = |colour: usize| Species(colour as u8);
+            model.push("   ", Plain);
+            model.push_value(rule.by.to_string(), species(rule.by), false);
+            model.push(" + ", Plain);
+            model.push_value(rule.from.to_string(), species(rule.from), false);
+            model.push(" -> ", Plain);
+            model.push_value(rule.to.to_string(), species(rule.to), false);
+            model.push(&format!("   p {}\n", rule.probability), Plain);
+        }
+        if listed.len() > CONVERSIONS_SHOWN {
+            let more = listed.len() - CONVERSIONS_SHOWN;
+            model.push(&format!("   + {more} more\n"), Plain);
+        }
     }
 
     // The status line, a span of its own even when empty styles match.
@@ -362,7 +395,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::time::TimeUpdateStrategy;
-    use gameofme_sim::Params;
+    use gameofme_sim::{Conversion, ConversionSet, Params};
 
     use super::*;
     use crate::controls::{Action, ControlsPlugin, LibraryEntry, apply_action};
@@ -996,6 +1029,234 @@ S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hid
         );
     }
 
+    // --- conversions ---
+
+    /// [`three_colours`] with a cycle of conversions: each colour converts the next.
+    fn cycle() -> RuleSet {
+        let rule = |by, from, to| Conversion {
+            by,
+            from,
+            to,
+            probability: 0.2,
+        };
+        let conversions =
+            ConversionSet::new(20.0, vec![rule(0, 1, 0), rule(1, 2, 1), rule(2, 0, 2)]).unwrap();
+        three_colours().with_conversions(Some(conversions)).unwrap()
+    }
+
+    /// Four colours and `count` rules (at most 12), each with its own `(by, from)` pair.
+    fn many_conversions(count: usize) -> RuleSet {
+        let rules: Vec<Conversion> = (0..4)
+            .flat_map(|by| {
+                (0..4)
+                    .filter(move |from| *from != by)
+                    .map(move |from| (by, from))
+            })
+            .take(count)
+            .map(|(by, from)| Conversion {
+                by,
+                from,
+                to: by,
+                probability: 0.125,
+            })
+            .collect();
+        assert_eq!(rules.len(), count);
+        varied(4)
+            .with_conversions(Some(ConversionSet::new(7.5, rules).unwrap()))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_model_with_conversions_is_this_exact_text() {
+        let state = state_with(Some(cycle()));
+        let controls = controls_for(&state);
+        let model = panel_model(&state, &controls);
+        let expected = "\
+rules: start     seed 7
+        0      1      2
+ 0   +0.40  +0.70  -0.50
+ 1   -0.50  +0.40  +0.70
+ 2   +0.70  -0.50  +0.40
+selected: force on colour 0 from colour 0 = 0.4
+   r_repel          25
+   r_peak           50
+   r_attract        75
+   force_strength   100
+   friction         2
+   max_speed        200
+conversion  radius 20
+   0 + 1 -> 0   p 0.2
+   1 + 2 -> 1   p 0.2
+   2 + 0 -> 2   p 0.2
+library: test
+arrows move | Tab matrix/params | -/= change (Shift fine) | N random | [ ] library
+S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hide";
+        assert_eq!(model.text(), expected);
+        assert!(model.text().is_ascii());
+        assert!(model.text().lines().all(|line| line == line.trim_end()));
+        assert!(model.spans.iter().all(|span| !span.text.is_empty()));
+    }
+
+    #[test]
+    fn without_conversions_the_model_is_the_model_of_the_same_rules_stripped_of_the_block() {
+        // The block is the only difference conversions make to the model.
+        let converting = state_with(Some(cycle()));
+        let plain = state_with(Some(three_colours()));
+        let with = panel_model(&converting, &controls_for(&converting));
+        let without = panel_model(&plain, &controls_for(&plain));
+        assert!(!without.text().contains("conversion"));
+        assert!(!without.text().contains("->"));
+        let block = "conversion  radius 20\n   0 + 1 -> 0   p 0.2\n   1 + 2 -> 1   p 0.2\n   \
+                     2 + 0 -> 2   p 0.2\n";
+        assert_eq!(with.text().replace(block, ""), without.text());
+    }
+
+    #[test]
+    fn the_colours_of_a_conversion_are_species_spans_and_nothing_in_the_block_is_selected() {
+        let state = state_with(Some(cycle()));
+        let mut controls = controls_for(&state);
+        let model = panel_model(&state, &controls);
+        // Headers, row labels, then `by`, `from`, `to` of each rule in file order.
+        let expected: Vec<(String, u8)> = [0u8, 1, 2, 0, 1, 2, 0, 1, 0, 1, 2, 1, 2, 0, 2]
+            .iter()
+            .map(|&colour| (colour.to_string(), colour))
+            .collect();
+        assert_eq!(species_spans(&model), expected);
+        // The colour numbers of the block are spans of their own, exactly the number.
+        let block_start = model
+            .spans
+            .iter()
+            .position(|span| span.text.contains("conversion  radius 20"))
+            .unwrap();
+        let block: Vec<&PanelSpan> = model.spans[block_start..]
+            .iter()
+            .filter(|span| matches!(span.style, SpanStyle::Species(_)))
+            .collect();
+        assert_eq!(block.len(), 9);
+        for span in block {
+            let SpanStyle::Species(colour) = span.style else {
+                unreachable!()
+            };
+            assert_eq!(span.text, colour.to_string());
+            assert!(!span.selected);
+        }
+
+        // Wherever the cursor is, exactly one span is selected and it is not in the block.
+        let mut targets: Vec<Target> = ParamField::ALL.into_iter().map(Target::Param).collect();
+        targets.push(weight(2, 2));
+        for target in targets {
+            controls.cursor = target;
+            let model = panel_model(&state, &controls);
+            let chosen = selected(&model);
+            assert_eq!(chosen.len(), 1, "{target:?}");
+            assert!(!chosen[0].text.contains("->"));
+            assert!(model.text().contains("   2 + 0 -> 2   p 0.2\n"));
+        }
+    }
+
+    #[test]
+    fn the_radius_and_the_probability_print_as_short_decimals() {
+        for (radius, probability, header, tail) in [
+            (20.0_f32, 0.2_f32, "conversion  radius 20\n", "p 0.2\n"),
+            (7.5, 1.0, "conversion  radius 7.5\n", "p 1\n"),
+            (0.0, 0.0, "conversion  radius 0\n", "p 0\n"),
+            (0.1, 0.05, "conversion  radius 0.1\n", "p 0.05\n"),
+        ] {
+            let rule = Conversion {
+                by: 0,
+                from: 1,
+                to: 2,
+                probability,
+            };
+            let rules = three_colours()
+                .with_conversions(Some(ConversionSet::new(radius, vec![rule]).unwrap()))
+                .unwrap();
+            let state = state_with(Some(rules));
+            let text = panel_model(&state, &controls_for(&state)).text();
+            assert!(text.contains(header), "{text}");
+            assert!(text.contains(&format!("   0 + 1 -> 2   {tail}")), "{text}");
+        }
+    }
+
+    #[test]
+    fn at_most_six_conversions_are_listed_and_the_rest_are_counted() {
+        let lines_of = |count: usize| -> Vec<String> {
+            let state = state_with(Some(many_conversions(count)));
+            let text = panel_model(&state, &controls_for(&state)).text();
+            assert!(text.lines().all(|line| line == line.trim_end()));
+            text.lines()
+                .skip_while(|line| !line.starts_with("conversion"))
+                .take_while(|line| *line != "library: test")
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(CONVERSIONS_SHOWN, 6);
+        // Up to six: every rule, and no count.
+        for count in [1, 5, 6] {
+            let lines = lines_of(count);
+            assert_eq!(lines.len(), 1 + count, "{lines:?}");
+            assert_eq!(lines[0], "conversion  radius 7.5");
+            assert!(lines.iter().all(|line| !line.contains("more")));
+        }
+        assert_eq!(
+            lines_of(7),
+            [
+                "conversion  radius 7.5",
+                "   0 + 1 -> 0   p 0.125",
+                "   0 + 2 -> 0   p 0.125",
+                "   0 + 3 -> 0   p 0.125",
+                "   1 + 0 -> 1   p 0.125",
+                "   1 + 2 -> 1   p 0.125",
+                "   1 + 3 -> 1   p 0.125",
+                "   + 1 more",
+            ]
+        );
+        let twelve = lines_of(12);
+        assert_eq!(twelve.len(), 8);
+        assert_eq!(twelve[6], "   1 + 3 -> 1   p 0.125");
+        assert_eq!(twelve[7], "   + 6 more");
+    }
+
+    #[test]
+    fn a_running_simulation_that_converts_leaves_the_model_unchanged() {
+        // Dense and certain, so colours change in the first steps.
+        let rule = |by, from, to| Conversion {
+            by,
+            from,
+            to,
+            probability: 1.0,
+        };
+        let conversions =
+            ConversionSet::new(20.0, vec![rule(0, 1, 0), rule(1, 2, 1), rule(2, 0, 2)]).unwrap();
+        let rules = three_colours().with_conversions(Some(conversions)).unwrap();
+        let config = SimConfig {
+            world_width: 200.0,
+            world_height: 200.0,
+            particles: 100,
+            ..SimConfig::default()
+        };
+        let mut state = SimState {
+            sim: build_simulation_with_rules(&config, SEED, &rules).unwrap(),
+            seed: SEED,
+            config,
+            rules: Some(rules),
+            paused: false,
+            generation: 0,
+        };
+        let controls = controls_for(&state);
+        let before = panel_model(&state, &controls);
+        let colours = state.sim.particles().colours().to_vec();
+        for _ in 0..50 {
+            state.sim.step();
+            assert_eq!(panel_model(&state, &controls), before);
+        }
+        assert_ne!(
+            state.sim.particles().colours(),
+            &colours[..],
+            "no particle changed colour, so the test shows nothing"
+        );
+    }
+
     #[test]
     fn span_colours_match_the_dots_and_the_highlight_is_dark_on_light() {
         let span = |style, selected| PanelSpan {
@@ -1051,6 +1312,32 @@ S save | Space pause | . step | R next seed | Shift+R same seed | F view | H hid
             );
             if !cfg!(debug_assertions) {
                 assert!(mean_ms < 0.1, "{colours} colours: {mean_ms} ms");
+            }
+        }
+    }
+
+    /// The same bar for a rule set with conversions: the block is a few spans more.
+    #[test]
+    #[ignore = "timing; run with --release -- --ignored --nocapture"]
+    fn panel_model_timing_with_conversions() {
+        for (name, rules) in [("cycle", cycle()), ("twelve rules", many_conversions(12))] {
+            let state = state_with(Some(rules));
+            let controls = controls_for(&state);
+            let calls = 10_000u32;
+            let start = std::time::Instant::now();
+            let mut spans = 0usize;
+            for _ in 0..calls {
+                spans += std::hint::black_box(panel_model(&state, &controls))
+                    .spans
+                    .len();
+            }
+            let mean_ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(calls);
+            println!(
+                "panel_model, {name}: {mean_ms:.5} ms per call ({} spans)",
+                spans / calls as usize
+            );
+            if !cfg!(debug_assertions) {
+                assert!(mean_ms < 0.1, "{name}: {mean_ms} ms");
             }
         }
     }

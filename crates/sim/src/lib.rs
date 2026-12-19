@@ -49,11 +49,11 @@ mod world;
 
 pub use error::SimError;
 pub use grid::SpatialGrid;
-pub use metrics::{Metrics, MetricsConfig, measure, size_histogram};
+pub use metrics::{Metrics, MetricsConfig, colour_counts, measure, size_histogram};
 pub use neighbours::{AllPairs, NeighbourSearch};
 pub use particles::Particles;
 pub use rng::Rng;
-pub use rules::{Params, RuleSet, force};
+pub use rules::{Conversion, ConversionSet, Params, RuleSet, force};
 pub use sim::Simulation;
 pub use vec2::Vec2;
 pub use world::World;

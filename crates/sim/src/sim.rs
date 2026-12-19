@@ -1,5 +1,6 @@
 //! The simulation: a world, a rule set, the particles, and the fixed-timestep step.
 
+use crate::rng::chance;
 use crate::{NeighbourSearch, Particles, Rng, RuleSet, SimError, SpatialGrid, Vec2, World};
 
 /// A running simulation. It owns its rule set and its timestep, so neither can vary from
@@ -18,6 +19,12 @@ pub struct Simulation<N: NeighbourSearch = SpatialGrid> {
     search: N,
     /// Scratch buffer for the force sums, reused across steps.
     forces: Vec<Vec2>,
+    /// Scratch buffer for the conversions decided in a step: `(particle, new colour)`, at most
+    /// one entry per particle. Empty between steps, and never touched by a rule set without
+    /// conversions.
+    pending: Vec<(usize, u8)>,
+    /// The seed of the conversion draws. It is not a generator: nothing advances it.
+    chance_seed: u64,
     steps: u64,
 }
 
@@ -37,7 +44,8 @@ impl Simulation<SpatialGrid> {
     ///
     /// The result is the same, bit for bit, as [`Particles::spawn_uniform`] with
     /// `rules.colours()` colours and a fresh `Rng::new(seed)`, followed by
-    /// [`Simulation::new`]. Nothing else draws from that generator.
+    /// [`Simulation::new`]. Nothing else draws from that generator. The chance seed (see
+    /// [`Simulation::with_chance_seed`]) is set to `seed`.
     ///
     /// The timestep is checked before anything is allocated, so a bad `dt` returns
     /// `InvalidTimestep` whatever `count` is. A `count` too large to reserve memory for
@@ -52,7 +60,7 @@ impl Simulation<SpatialGrid> {
         check_timestep(dt)?;
         let mut rng = Rng::new(seed);
         let particles = Particles::spawn_uniform(&world, count, rules.colours(), &mut rng)?;
-        Self::new(world, rules, particles, dt)
+        Ok(Self::new(world, rules, particles, dt)?.with_chance_seed(seed))
     }
 }
 
@@ -63,6 +71,8 @@ impl<N: NeighbourSearch> Simulation<N> {
     /// or subnormal) greater than zero, and `ColourOutOfRange` unless every particle colour
     /// is below `rules.colours()`. The timestep is checked first. Every
     /// position is passed through `world.wrap`, so positions are in range from step 0.
+    ///
+    /// The chance seed starts at 0; see [`Simulation::with_chance_seed`].
     pub fn with_search(
         world: World,
         rules: RuleSet,
@@ -82,8 +92,28 @@ impl<N: NeighbourSearch> Simulation<N> {
             dt,
             search,
             forces: Vec::new(),
+            pending: Vec::new(),
+            chance_seed: 0,
             steps: 0,
         })
+    }
+
+    /// The same simulation with the chance seed replaced.
+    ///
+    /// The chance seed decides the conversion draws and nothing else: with a rule set
+    /// without conversions it has no effect. Each draw is a function of this seed, the step
+    /// count, and the indices of the two particles, so two simulations with equal state,
+    /// rules and chance seed convert the same particles whatever neighbour search they use.
+    /// [`Simulation::from_seed`] sets it to its seed; the other constructors set 0. It
+    /// survives [`Simulation::set_rules`].
+    pub fn with_chance_seed(mut self, seed: u64) -> Self {
+        self.chance_seed = seed;
+        self
+    }
+
+    /// The seed of the conversion draws. See [`Simulation::with_chance_seed`].
+    pub fn chance_seed(&self) -> u64 {
+        self.chance_seed
     }
 
     /// Advances the simulation by one timestep. Never fails and never produces a non-finite
@@ -91,6 +121,18 @@ impl<N: NeighbourSearch> Simulation<N> {
     ///
     /// The order of operations follows the design (section 1.3) literally. All forces are
     /// computed from the old state before any particle moves.
+    ///
+    /// With conversion rules (design 07, section 3.1), a particle `i` is converted by a
+    /// particle `j` when a rule exists for `by = colour[j]`, `from = colour[i]`, the two are
+    /// closer than the contact radius (coincident particles are in contact), and the draw
+    /// for this step and this ordered pair is below the rule's probability. Of the `j` that
+    /// succeed the nearest wins, and of several at exactly the same distance the lowest
+    /// index. Every decision reads the colours the step started with, so conversions are
+    /// simultaneous, and the new colours are written after the move: forces in this step use
+    /// the old colours, and a converted particle keeps its position and velocity.
+    ///
+    /// A particle whose colour no rule converts takes exactly the arithmetic of a rule set
+    /// without conversions.
     pub fn step(&mut self) {
         let params = *self.rules.params();
         let n = self.particles.len();
@@ -99,39 +141,69 @@ impl<N: NeighbourSearch> Simulation<N> {
         self.search
             .prepare(&self.world, &self.particles.positions, params.r_attract);
 
-        // 2. Force sums. Reads only the old state, writes only `forces`.
+        // 2. Force sums and conversion decisions. Reads only the old state, writes only
+        //    `forces` and `pending`.
         self.forces.resize(n, Vec2::ZERO);
         let world = &self.world;
         let rules = &self.rules;
         let search = &self.search;
         let positions = &self.particles.positions;
         let colours = &self.particles.colours;
+        let pending = &mut self.pending;
+        let (chance_seed, step) = (self.chance_seed, self.steps);
+        // Never read without conversions: `conversion_row` is then `None` for every colour.
+        let contact = rules.conversions().map_or(0.0, |c| c.radius());
+        pending.clear();
         for (i, slot) in self.forces.iter_mut().enumerate() {
             let row = rules.row(colours[i]);
             let mut sum = Vec2::ZERO;
             let mut last: Option<usize> = None;
-            search.for_each_candidate(i, |j| {
-                // The neighbour contract: strictly ascending, so no repeats. A search that
-                // breaks it would give a wrong force sum without any other symptom.
-                debug_assert!(
-                    last.is_none_or(|prev| j > prev),
-                    "neighbour search visited {j} after {last:?} for particle {i}"
-                );
-                last = Some(j);
-                if j == i {
-                    return;
+            match rules.conversion_row(colours[i]) {
+                // Nothing converts this colour: the pass as it was before conversions.
+                None => search.for_each_candidate(i, |j| {
+                    assert_ascending(i, j, &mut last);
+                    if j == i {
+                        return;
+                    }
+                    let (dv, d) = separation(world, positions[i], positions[j]);
+                    if d == 0.0 || d >= params.r_attract {
+                        return;
+                    }
+                    let f = crate::force(d, row[colours[j] as usize], &params);
+                    sum += Vec2::new(dv.x / d, dv.y / d) * f;
+                }),
+                Some(converters) => {
+                    // The distance and new colour of the nearest converter that succeeded.
+                    let mut best: Option<(f32, u8)> = None;
+                    search.for_each_candidate(i, |j| {
+                        assert_ascending(i, j, &mut last);
+                        if j == i {
+                            return;
+                        }
+                        let (dv, d) = separation(world, positions[i], positions[j]);
+                        // Before the force's early return: coincident particles are in
+                        // contact. `j` ascends, so replacing only on a strictly smaller
+                        // distance gives an exact tie to the lower index. A `j` that is not
+                        // nearer than the best cannot win, so its draw is not taken; the
+                        // draw holds no state, so skipping it changes nothing.
+                        if d < contact
+                            && let Some(outcome) = converters[colours[j] as usize]
+                            && best.is_none_or(|(nearest, _)| d < nearest)
+                            && chance(chance_seed, step, i, j) < outcome.probability
+                        {
+                            best = Some((d, outcome.to));
+                        }
+                        if d == 0.0 || d >= params.r_attract {
+                            return;
+                        }
+                        let f = crate::force(d, row[colours[j] as usize], &params);
+                        sum += Vec2::new(dv.x / d, dv.y / d) * f;
+                    });
+                    if let Some((_, to)) = best {
+                        pending.push((i, to));
+                    }
                 }
-                let dv = world.delta(positions[i], positions[j]);
-                // In f64 (design amendment 7.1): the f32 squares overflow for far pairs and
-                // underflow to zero for very close ones, and either would drop the pair.
-                let (dx, dy) = (dv.x as f64, dv.y as f64);
-                let d = (dx * dx + dy * dy).sqrt() as f32;
-                if d == 0.0 || d >= params.r_attract {
-                    return;
-                }
-                let f = crate::force(d, row[colours[j] as usize], &params);
-                sum += Vec2::new(dv.x / d, dv.y / d) * f;
-            });
+            }
             *slot = sum;
         }
 
@@ -161,7 +233,13 @@ impl<N: NeighbourSearch> Simulation<N> {
             *position = world.wrap(*position + Vec2::new(disp.x % w, disp.y % h));
         }
 
-        // 5.
+        // 5. Conversions take effect after the move, all at once.
+        for &(i, to) in self.pending.iter() {
+            self.particles.colours[i] = to;
+        }
+        self.pending.clear();
+
+        // 6.
         self.steps += 1;
     }
 
@@ -197,6 +275,28 @@ impl<N: NeighbourSearch> Simulation<N> {
     pub fn step_count(&self) -> u64 {
         self.steps
     }
+}
+
+/// The neighbour contract: strictly ascending, so no repeats. A search that breaks it would
+/// give a wrong force sum without any other symptom.
+#[inline(always)]
+fn assert_ascending(i: usize, j: usize, last: &mut Option<usize>) {
+    debug_assert!(
+        last.is_none_or(|prev| j > prev),
+        "neighbour search visited {j} after {last:?} for particle {i}"
+    );
+    *last = Some(j);
+}
+
+/// The shortest displacement from `from` to `to` and its length.
+///
+/// The length is computed in `f64` (design amendment 7.1): the `f32` squares overflow for far
+/// pairs and underflow to zero for very close ones, and either would drop the pair.
+#[inline(always)]
+fn separation(world: &World, from: Vec2, to: Vec2) -> (Vec2, f32) {
+    let dv = world.delta(from, to);
+    let (dx, dy) = (dv.x as f64, dv.y as f64);
+    (dv, (dx * dx + dy * dy).sqrt() as f32)
 }
 
 /// Checks that the timestep is a normal number greater than zero.
@@ -804,6 +904,96 @@ mod tests {
         assert_close(v[0].x, expected, 1e-6);
         assert_eq!(v[1], Vec2::ZERO);
         assert_close(v[2].x, -expected, 1e-6);
+    }
+
+    // --- conversions: what only this module can see ---
+
+    use crate::{Conversion, ConversionSet};
+
+    /// Two colours without forces; colour 0 turns colour 1 into 0 inside a radius of 3.
+    fn converting(probability: f32) -> RuleSet {
+        let set = ConversionSet::new(
+            3.0,
+            vec![Conversion {
+                by: 0,
+                from: 1,
+                to: 0,
+                probability,
+            }],
+        )
+        .unwrap();
+        RuleSet::new(2, vec![0.0; 4], short_range())
+            .unwrap()
+            .with_conversions(Some(set))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_draw_of_a_pair_is_chance_of_seed_step_before_target_and_converter() {
+        // Particles 0 and 2 are far away and only shift the indices: the target is index 3
+        // and its converter is index 1. Probability one half, so the outcome follows the draw.
+        let positions = vec![
+            Vec2::new(10.0, 10.0),
+            Vec2::new(50.0, 50.0),
+            Vec2::new(90.0, 10.0),
+            Vec2::new(52.0, 50.0),
+        ];
+        let (mut converted, mut kept) = (0, 0);
+        for chance_seed in 0..40 {
+            let particles = at_rest(positions.clone(), vec![0, 0, 0, 1]);
+            let mut sim = Simulation::new(world(), converting(0.5), particles, DT)
+                .unwrap()
+                .with_chance_seed(chance_seed);
+            // Until it converts, each step is a fresh draw at the step count before the step.
+            for step in 0..20_u64 {
+                let expected = chance(chance_seed, step, 3, 1) < 0.5;
+                sim.step();
+                let now = sim.particles().colours()[3];
+                assert_eq!(
+                    now == 0,
+                    expected,
+                    "chance seed {chance_seed}, step count {step} before the step"
+                );
+                if expected {
+                    converted += 1;
+                    break;
+                }
+                kept += 1;
+            }
+        }
+        // Both outcomes occurred often, so neither branch of the comparison is idle.
+        assert!(
+            converted >= 30 && kept >= 20,
+            "{converted} converted, {kept} kept"
+        );
+    }
+
+    #[test]
+    fn the_scratch_buffer_is_empty_between_steps() {
+        let particles = || {
+            at_rest(
+                vec![Vec2::new(50.0, 50.0), Vec2::new(52.0, 50.0)],
+                vec![0, 1],
+            )
+        };
+        let mut sim = Simulation::new(world(), converting(1.0), particles(), DT).unwrap();
+        sim.step();
+        assert_eq!(sim.particles().colours(), &[0, 0]);
+        assert!(sim.pending.is_empty());
+
+        let plain = RuleSet::new(2, vec![0.0; 4], short_range()).unwrap();
+        let mut sim = Simulation::new(world(), plain, particles(), DT).unwrap();
+        for _ in 0..5 {
+            sim.step();
+            assert!(sim.pending.is_empty());
+        }
+
+        // A rule set whose rules never succeed leaves it empty too.
+        let mut sim = Simulation::new(world(), converting(0.0), particles(), DT).unwrap();
+        for _ in 0..5 {
+            sim.step();
+            assert!(sim.pending.is_empty());
+        }
     }
 
     #[test]

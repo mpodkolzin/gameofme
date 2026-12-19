@@ -480,7 +480,7 @@ fn each_bad_file_exits_1_and_is_named() {
     );
     let future = temp_file(
         "future.toml",
-        good.replace("format = 1", "format = 2").as_bytes(),
+        good.replace("format = 1", "format = 3").as_bytes(),
     );
     let ragged = temp_file(
         "ragged.toml",
@@ -503,7 +503,7 @@ fn each_bad_file_exits_1_and_is_named() {
         (directory, &["cannot read"]),
         (&bad_weight, &["row 1, column 2", "1.5"]),
         (&typo, &["line 23", "frictoin"]),
-        (&future, &["unsupported format 2"]),
+        (&future, &["unsupported format 3"]),
         (&ragged, &["matrix row 2 has 2 entries"]),
         (&negative, &["friction", "-2.0"]),
         (&not_toml, &["line 1"]),

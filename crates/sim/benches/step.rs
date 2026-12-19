@@ -14,7 +14,8 @@
 use std::time::Instant;
 
 use gameofme_sim::{
-    AllPairs, NeighbourSearch, Params, Particles, Rng, RuleSet, Simulation, SpatialGrid, World,
+    AllPairs, Conversion, ConversionSet, NeighbourSearch, Params, Particles, Rng, RuleSet,
+    Simulation, SpatialGrid, World,
 };
 
 const SEED: u64 = 1;
@@ -68,12 +69,35 @@ fn constant_density_world(particles: usize) -> (f32, f32) {
     (width as f32, (width * 9.0 / 16.0) as f32)
 }
 
-/// Builds a simulation the way the app does: rules are drawn before the spawn.
-fn build(particles: usize, width: f32, height: f32) -> Simulation<SpatialGrid> {
+/// A cycle through all six colours: each colour turns the next into itself with a chance of
+/// 0.05 per step inside a radius of 25 (`r_repel`). Every particle can be converted, so every
+/// particle takes the conversion path: the dearest case for a given radius.
+fn full_cycle() -> ConversionSet {
+    let rules = (0..COLOURS)
+        .map(|by| Conversion {
+            by,
+            from: (by + 1) % COLOURS,
+            to: by,
+            probability: 0.05,
+        })
+        .collect();
+    ConversionSet::new(25.0, rules).expect("benchmark conversions are valid")
+}
+
+/// Builds a simulation the way the app does: rules are drawn before the spawn. The
+/// conversions, if any, are added to the drawn rules and take no draw.
+fn build(
+    particles: usize,
+    width: f32,
+    height: f32,
+    conversions: Option<ConversionSet>,
+) -> Simulation<SpatialGrid> {
     let world = World::new(width, height).expect("benchmark world sizes are valid");
     let mut rng = Rng::new(SEED);
     let rules = RuleSet::random(COLOURS, Params::default(), &mut rng)
-        .expect("benchmark rule parameters are valid");
+        .expect("benchmark rule parameters are valid")
+        .with_conversions(conversions)
+        .expect("benchmark conversions fit the rules");
     let particles = Particles::spawn_uniform(&world, particles, COLOURS, &mut rng)
         .expect("benchmark spawn parameters are valid");
     Simulation::new(world, rules, particles, DT).expect("benchmark timestep is valid")
@@ -116,10 +140,36 @@ fn median(mut samples: Vec<f64>) -> f64 {
 /// both. The twin's steps are interleaved with the grid's first steps and the states are
 /// compared after each, so both columns are known to be the same work.
 fn measure(particles: usize, width: f32, height: f32, plan: Plan) -> Row {
+    measure_with(particles, width, height, plan, None)
+}
+
+/// [`measure`] with conversions added to the rules.
+///
+/// A conversion draw depends on the step count, and a twin built from the warmed state starts
+/// counting at 0. So with conversions the grid simulation is rebuilt from the warmed state as
+/// well: both then have step count 0 and chance seed 0, and the twin check covers the draws.
+/// Without conversions the grid simulation is the one that was warmed up, as before.
+fn measure_with(
+    particles: usize,
+    width: f32,
+    height: f32,
+    plan: Plan,
+    conversions: Option<ConversionSet>,
+) -> Row {
     assert!(plan.grid_steps >= plan.all_pairs_steps);
-    let mut grid = build(particles, width, height);
+    let rebuild = conversions.is_some();
+    let mut grid = build(particles, width, height, conversions);
     for _ in 0..plan.warm_up {
         grid.step();
+    }
+    if rebuild {
+        grid = Simulation::new(
+            *grid.world(),
+            grid.rules().clone(),
+            grid.particles().clone(),
+            grid.dt(),
+        )
+        .expect("a running simulation's parts build a simulation");
     }
 
     let mut all_pairs = Simulation::with_search(
@@ -234,6 +284,23 @@ fn full_benchmark() {
     }
 
     println!();
+    println!(
+        "fixed world 1600x900 with conversions (a six-colour cycle, contact radius 25, \
+         probability 0.05), seed {SEED}, after {WARM_UP_STEPS} warm-up steps"
+    );
+    print_header();
+    for particles in [1000, 2000, 5000] {
+        let row = measure_with(
+            particles,
+            1600.0,
+            900.0,
+            plan_for(particles),
+            Some(full_cycle()),
+        );
+        print_row(&row);
+    }
+
+    println!();
     println!("total run time {:.1} s", started.elapsed().as_secs_f64());
 }
 
@@ -247,9 +314,11 @@ fn smoke_pass() {
         all_pairs_steps: 3,
     };
     let row = measure(particles, width, height, plan);
+    measure_with(particles, width, height, plan, Some(full_cycle()));
     println!(
         "step bench smoke pass: {} particles, {}x{} cells, grid and all-pairs agree over {} \
-         steps (run `cargo bench -p gameofme-sim --bench step` for timings)",
+         steps, with and without conversions (run `cargo bench -p gameofme-sim --bench step` \
+         for timings)",
         row.particles, row.cells.0, row.cells.1, plan.all_pairs_steps
     );
 }

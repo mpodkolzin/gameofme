@@ -17,7 +17,7 @@ loose and get refined when they come up.
 | 5 | Rule library | in progress |
 | 6 | Interactive controls | done |
 | 6b | Blob render mode (metaballs) | planned |
-| 7 | Dynamic rules | planned |
+| 7 | Dynamic rules | in progress |
 | 7b | Web build | planned |
 | 8 | Adaptive rules | planned |
 | 9 | Evolution | planned |
@@ -472,6 +472,166 @@ and not as a finished document handed over.
     series (the metric gap recorded under milestone 5).
   - Colours that change during a run: the renderer already reads the colour every frame; the
     cluster metrics and the library's boxes assume nothing about it, but check.
+
+### Research pass (2026-12-16)
+
+Started on 2026-12-16; the user chose milestone 7 ahead of 6b and the 7b spike. Three
+researchers ran in parallel: prior work on predator-prey conversion, prior work on dynamic
+rules in particle systems, and a map of our code. The harness log was not connected, so the
+reports exist only in that session; what follows is the summary. The two web reports rest
+mostly on abstracts and search snippets, not on full papers or source code. Nothing was run.
+
+- **Read in sources:**
+  - Cyclic three-species models (Reichenbach, Mobilia and Frey, 2007 and after) coexist in
+    rotating spiral waves below a critical mobility and lose all but one species above it.
+    Off-lattice versions exist, and there interaction range and mobility both control
+    coexistence. The published particle runs used about 50,000 individuals; ours has 1,000.
+  - Per-pair radii are in the original (Ventrella's Clusters) and in Tolvera. Sayama's Swarm
+    Chemistry has per-species kinetic parameters and passes a "recipe" on collision, the
+    closest prior art to traits plus conversion.
+  - No project was found that combines a particle-life force matrix with colour conversion,
+    and no source compares deterministic with probabilistic conversion.
+- **Recalled by the researchers, not checked:** two states (predator, prey) at this size go
+  extinct or freeze; sustained waves need a third state with a delay (grass that regrows, or
+  the recovery step of SIRS). "A starving predator turns into grass, grass turns into prey
+  after a delay" is that cycle.
+- **Inferred, for the design:**
+  - Make the conversion data general enough for both a food chain and a rock-paper-scissors
+    cycle; try the pure cycle (no energy) as the baseline with the fewest parameters.
+  - A matrix of yes/no cannot say what the prey becomes; the data needs a target colour.
+  - Mobility in our model is distance moved per step against the contact radius. Expect a
+    narrow window of speeds, and extinction on some seeds: a library box for such an entry
+    should assert a survival fraction over seeds.
+  - A speed cap per species may change nothing: force strength 100 and friction 2 give a
+    terminal speed near 50, under the cap of 200. Force strength and friction set the speed.
+  - Alignment fits as a pairwise term `k * w(d) * (v_j - v_i)` with no extra pass, but with
+    no self-propulsion it is likely to lock clusters, not make travelling herds.
+- **From the code map** (read in the code, with the lines in the report):
+  - Per-species traits are the smaller change: no new state. The grid takes the largest
+    `r_attract` and the step's own distance test stays exact. `MetricsConfig::for_params`
+    derives the cluster link radius from the one global `r_repel` and needs a rule.
+  - Conversion fits the step as it is: each particle already sees every neighbour's index and
+    distance, so "prey `i` looks for a converter in contact" writes only its own slot and
+    needs no second pass. Energy credited to the predator is a write to another particle and
+    must go through a buffer. Initial energy must not draw from the RNG, or every spawn
+    changes.
+  - `edit::nudge` and `edit::randomised` in the app rebuild a rule set from the matrix and
+    the parameters only, so they would silently drop any new field on every edit.
+  - `rules/README.md` says any format change, even an optional key, bumps `format`. Optional
+    tables with the version unchanged contradict it; decide which gives way.
+  - Per-colour counts over time change the runner's JSON, which tests pin as text.
+  - No test pinned absolute state: a change that moved the grid and all-pairs searches the
+    same way would have passed everything. `crates/runner/tests/golden_state.rs` was added
+    to close this before the step is touched.
+- **Not settled:** deterministic against probabilistic conversion; the contact radius; how
+  energy is gained and lost; whether predators need the attraction matrix to find prey;
+  whether the runner keeps a time series for every run or only on request.
+
+### First stage: conversion on contact (built 2026-12-16 and 2026-12-17)
+
+Design: `docs/design/07-dynamic-rules.md`; where the code departs from it is in the design's
+amendment "as built". On 2026-12-16 the user chose: conversion on contact with a fixed count,
+as a general list of rules, the pure cycle first and energy later; a probability per
+conversion; the population series first; per-species traits after. The six open questions of
+the design's section 11 were shown to the user with their defaults and stand at those
+defaults; the user has not answered them one by one.
+
+Built, in the design's task order, each by one implementer, with a verifier and a reviewer
+after tasks 1 and 2, after 3 and 4, after 5 and 6, and after 7 and 8. The harness log was not
+connected, so the reports exist only in the session that ran them; this is the summary.
+
+- **Runner (tasks 1 and 2).** `--population-every N` records per-colour counts, and each run
+  reports `survived` and per-colour amplitude, cycles, period and phase; the summary a
+  survival fraction. Without the flag the JSON is byte-identical to before (40 outputs
+  compared against a build of the previous commit).
+- **Core (tasks 3 and 4).** `Conversion`, `ConversionSet`, the `with_*` methods, and the step.
+  Without conversions the state is bit-identical to the previous commit (1,000 configurations
+  and all library entries compared) and the grid step is 1.4% to 2.6% slower (design budget
+  3%). The verifier's second implementation of the step, written from the design text, agrees
+  with the real one after every step across nine rule shapes.
+- **Rule files (task 5).** `format = 2` with `[conversion]`; files without it are still
+  written as format 1, byte for byte as before.
+- **App (task 6).** Edits, `N`, library switches and saves keep the conversions; a read-only
+  panel block; the chance seed follows the run's seed. Nobody has looked at the window.
+- **Library (tasks 7 and 8).** Dynamic entries have their own box
+  (`crates/runner/tests/dynamic_library.rs`). `rules/cycle.toml`: survival 20 of 20 on the
+  tuning seeds (1-20) and 20 of 20 on the held-out seeds (101-120, run once); worst per-seed
+  `min_amplitude` 0.351 and 0.360, worst `min_cycles` 20 and 20; the box is survival at least
+  0.9, amplitude at least 0.25, cycles at least 15. Every static entry has amplitude exactly
+  0 at the same settings. The figures and the designer's findings are in `rules/LIBRARY.md`.
+
+What the first measurements showed, against what was expected:
+
+- The oscillation does not need the forces: an all-zero matrix with the same conversion table
+  gives nearly the same waves. At contact radius 60 each particle has about 8 neighbours in
+  reach, so 1,000 particles behave close to a well-mixed reaction.
+- The matrix decides whether the particles clump. With a positive self weight they freeze
+  into still clusters (up to 47 at +0.3, speed about 0.05) and the amplitude falls to at most
+  0.025. A zero self weight still cycles at the standard settings. No metric reads the colour
+  of a cluster.
+- A long reach with a low probability survives best; a contact radius under `r_repel`
+  converts almost nothing. This is the opposite of the hint from the lattice literature
+  (slow, local conversion with domains).
+- 300 particles is too few: 5 of 20 seeds keep all three colours (876x493, the same density).
+
+What the final verifier added on 2026-12-17 (fresh seeds, long runs, sensitivity):
+
+- **Fresh seeds 1001-1064:** 64 of 64 survive and are inside the box; `min_amplitude` 0.329
+  to 0.709, `min_cycles` 20 to 26.
+- **A colour can die in a very long run.** At 100,000 steps on seeds 3001-3016, seed 3012 lost
+  a colour at step 59,500 (about 16 minutes in the app) and the field is then one colour for
+  good. None was lost at 300,000 steps on seeds 4001-4010. That is 1 loss in about 4.6 million
+  seed-steps, so the survival limit over 6,000 steps is safe, but the entry is not eternal.
+- **The box holds at the standard settings only.** At 2,000 particles and the same density
+  the lowest `min_amplitude` is 0.253 against a limit of 0.25: the swing of the counts
+  shrinks roughly with the square root of the particle count. In the same world at 2,000
+  particles the period falls to about 65 steps. Raising the app's default count would change
+  this entry.
+- **The contact radius is the only sharp lever.** Radius 55 is on the `min_cycles` limit, 50
+  is outside it on 31 of 32 seeds, and 45 loses colours. Probability and the three weights
+  can move by 10% to 50% with every seed still inside the box.
+- **`amplitude` is about double the typical swing** (median swing 0.231 of the particles
+  against a median reported 0.473), so the limit of 0.25 asserts one large round per run.
+- A one-off measurement outside the runner suggests one-colour patches: within 60 units a
+  neighbour is the same colour 1.9 times as often as in a well-mixed field. Whether they
+  travel as fronts is still for the window.
+- Nothing measures where a colour is. Whether the change travels as fronts or happens
+  everywhere at once is not known, and only the window can say today.
+
+A last fix round on 2026-12-17 corrected the wording of `rules/cycle.toml` (comments and
+description only; no value changed) and of its section in `rules/LIBRARY.md` to these
+figures, and added eight fast tests of the dynamic suite's scaffolding. After it: `cargo test`
+957 passed, 0 failed, 9 ignored; clippy, fmt and the wasm check pass; the full-size dynamic
+suite passes with the same figures as before.
+
+To do before this stage closes:
+
+- **Window (a person).** Nobody has seen a converting run. `cargo run -p gameofme -- 7 --rules
+  rules/cycle.toml`, or `]` to `cycle`. The list is in the design's section 8 and in
+  `rules/LIBRARY.md`; the open question is fronts against a uniform flicker, and whether a
+  round of about 3 seconds is a good pace. A watch of 15 minutes or more may end in a single
+  colour; say whether that is acceptable for a library entry.
+- **The commit,** when the user asks. Nothing of milestone 7 is committed.
+
+Left open, to record or fix later:
+
+- **Metric gaps:** a spatial figure per colour (segregation or domain size); `amplitude` is
+  the largest round in the window, not the typical one; `cycles` scatters by about 3 between
+  colours of one seed and has the weaknesses listed in the design's section 6.
+- The step count is part of the draw, so a simulation rebuilt from a mid-run state does not
+  continue the same history; a future save or resume of state must carry the step count.
+- The boxes of the dynamic entries live in test code, like the static ones; both must become
+  data before milestone 9.
+- The format code is written for one optional table; `[energy]` (format 3) needs it
+  generalised.
+- A save after `N` on a converting rule set is named `random-N-NNN.toml`; its description
+  says the conversions were kept but cannot name where they came from.
+- `[params]` given as a bare array still loads positionally (older than this milestone).
+- The golden fingerprints were recorded on one machine (macOS arm64) and may all differ on
+  another, because of the platform's `exp`.
+
+Next stages of this milestone, not started: energy and starvation (predator, prey, grass),
+then per-species traits. Both are outlined in the design's section 9.
 
 - **Done when:** at least one dynamic mechanism is expressible in a rule file, is still
   deterministic, and produces behaviour no static rule set in the library shows.

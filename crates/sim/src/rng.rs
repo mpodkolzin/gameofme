@@ -35,9 +35,216 @@ impl Rng {
     }
 }
 
+/// The stream tag of the conversion draw. A later mechanism that needs its own stateless
+/// draws takes another tag, so the two never share values for the same arguments.
+const CONVERSION_STREAM: u64 = 0x636F_6E76_6572_7431;
+
+/// One frozen SplitMix64 round: the first output of a generator seeded with `z`.
+fn mix(z: u64) -> u64 {
+    Rng::new(z).next_u64()
+}
+
+/// A uniform value in `[0, 1)` that depends only on its arguments: whether the particle with
+/// index `source` converts the one with index `target` in the step taken from step count
+/// `step`, under the chance seed `seed`.
+///
+/// It holds no state and advances no [`Rng`], so the value cannot depend on the order in which
+/// pairs are visited, on the neighbour search, or on any other draw. The result is below 1,
+/// so a probability of `1.0` always passes `chance(..) < probability` and `0.0` never does.
+///
+/// The definition is frozen by the reference-vector test below: the tag is mixed with the
+/// seed, then the step, the target and the source are folded in with one round each, and the
+/// top 24 bits are scaled as [`Rng::next_f32`] scales them.
+pub(crate) fn chance(seed: u64, step: u64, target: usize, source: usize) -> f32 {
+    let mut h = mix(seed ^ CONVERSION_STREAM);
+    h = mix(h ^ step);
+    h = mix(h ^ target as u64);
+    h = mix(h ^ source as u64);
+    (h >> 40) as f32 * (1.0 / 16_777_216.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SplitMix64's output for a state that already had the increment added, written out
+    /// here so the reference below does not call the code under test.
+    fn reference_round(z: u64) -> u64 {
+        let mut z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// The 64 bits behind `chance`, by the arithmetic of the design (section 3.2) written
+    /// out independently of `chance`, `mix` and `Rng`.
+    fn reference_bits(seed: u64, step: u64, target: u64, source: u64) -> u64 {
+        // "convert1" in ASCII.
+        let tag = u64::from_be_bytes(*b"convert1");
+        let h = reference_round(seed ^ tag);
+        let h = reference_round(h ^ step);
+        let h = reference_round(h ^ target);
+        reference_round(h ^ source)
+    }
+
+    fn reference_chance(seed: u64, step: u64, target: u64, source: u64) -> f32 {
+        (reference_bits(seed, step, target, source) >> 40) as f32 / 16_777_216.0
+    }
+
+    #[test]
+    fn the_conversion_tag_is_the_design_constant() {
+        assert_eq!(CONVERSION_STREAM, 0x636F_6E76_6572_7431);
+        assert_eq!(CONVERSION_STREAM, u64::from_be_bytes(*b"convert1"));
+    }
+
+    #[test]
+    fn chance_matches_reference_vectors() {
+        // Pinned bit patterns: a change to the tag, the order of the mixes or the scaling
+        // changes these. Each value is also checked against the arithmetic written out in
+        // `reference_chance`, so the pins and that arithmetic guard each other.
+        let pinned: [((u64, u64, usize, usize), u32); 6] = [
+            ((0, 0, 0, 0), PINNED[0]),
+            ((1, 0, 0, 1), PINNED[1]),
+            ((1, 1, 0, 1), PINNED[2]),
+            ((1, 0, 1, 0), PINNED[3]),
+            ((42, 5_999, 999, 0), PINNED[4]),
+            // The largest indices that are the same on 32-bit and 64-bit hosts.
+            (
+                (u64::MAX, u64::MAX, u32::MAX as usize, u32::MAX as usize),
+                PINNED[5],
+            ),
+        ];
+        for ((seed, step, target, source), bits) in pinned {
+            let value = chance(seed, step, target, source);
+            assert_eq!(
+                value.to_bits(),
+                reference_chance(seed, step, target as u64, source as u64).to_bits(),
+                "chance({seed}, {step}, {target}, {source}) against the written-out arithmetic"
+            );
+            assert_eq!(
+                value.to_bits(),
+                bits,
+                "chance({seed}, {step}, {target}, {source}) = {value} ({:#010X})",
+                value.to_bits()
+            );
+        }
+    }
+
+    /// `f32::to_bits` of the six reference vectors above: 0.41842043, 0.4942001, 0.7263525,
+    /// 0.18746424, 0.38524252 and 0.20790678. Computed outside this crate (the same arithmetic
+    /// in a Python script) when the function was written, on 2026-12-16; the last row was
+    /// recomputed the same way when its indices changed from `usize::MAX` to `u32::MAX`.
+    const PINNED: [u32; 6] = [
+        0x3ED6_3B34,
+        0x3EFD_07CC,
+        0x3F39_F23D,
+        0x3E3F_F6A0,
+        0x3EC5_3E82,
+        0x3E54_E584,
+    ];
+
+    #[test]
+    fn chance_agrees_with_the_written_out_arithmetic_over_many_arguments() {
+        let mut rng = Rng::new(2026);
+        for _ in 0..2_000 {
+            let (seed, step) = (rng.next_u64(), rng.next_u64() >> 40);
+            let (target, source) = (rng.next_below(5_000), rng.next_below(5_000));
+            assert_eq!(
+                chance(seed, step, target as usize, source as usize).to_bits(),
+                reference_chance(seed, step, target as u64, source as u64).to_bits(),
+                "chance({seed}, {step}, {target}, {source})"
+            );
+        }
+    }
+
+    #[test]
+    fn chance_is_in_the_unit_interval_and_never_one() {
+        let (mut min, mut max) = (f32::MAX, f32::MIN);
+        let mut sum = 0.0_f64;
+        let mut count = 0_u32;
+        for step in 0..50 {
+            for target in 0..40 {
+                for source in 0..40 {
+                    let value = chance(7, step, target, source);
+                    assert!(
+                        (0.0..1.0).contains(&value),
+                        "chance(7, {step}, {target}, {source}) = {value}"
+                    );
+                    min = min.min(value);
+                    max = max.max(value);
+                    sum += value as f64;
+                    count += 1;
+                }
+            }
+        }
+        // 80,000 draws spread over the interval and average one half.
+        assert!(min < 0.001, "smallest draw was {min}");
+        assert!(max > 0.999, "largest draw was {max}");
+        let mean = sum / count as f64;
+        assert!((mean - 0.5).abs() < 0.01, "mean draw was {mean}");
+    }
+
+    #[test]
+    fn the_largest_possible_chance_is_below_one() {
+        // The top 24 bits all set is the largest value the scaling can produce.
+        let largest = (u64::MAX >> 40) as f32 * (1.0 / 16_777_216.0);
+        assert!(largest < 1.0);
+        assert_eq!(largest, 1.0 - 1.0 / 16_777_216.0);
+    }
+
+    #[test]
+    fn chance_passes_about_the_stated_share_of_draws() {
+        for probability in [0.1_f32, 0.3, 0.9] {
+            let passed = (0..100_000)
+                .filter(|&source| chance(3, 17, 5, source) < probability)
+                .count();
+            let share = passed as f64 / 100_000.0;
+            assert!(
+                (share - probability as f64).abs() < 0.01,
+                "probability {probability}: {share} of the draws passed"
+            );
+        }
+    }
+
+    #[test]
+    fn every_argument_of_chance_matters() {
+        // Changing one argument at a time changes nearly every value; equal values would
+        // mean that argument is not mixed in.
+        let differing = |other: &dyn Fn(u64) -> f32| -> usize {
+            (0..1_000_u64)
+                .filter(|&k| chance(k, k + 1, k as usize + 2, k as usize + 3) != other(k))
+                .count()
+        };
+        let by_seed = differing(&|k| chance(k + 1_000, k + 1, k as usize + 2, k as usize + 3));
+        let by_step = differing(&|k| chance(k, k + 2, k as usize + 2, k as usize + 3));
+        let by_target = differing(&|k| chance(k, k + 1, k as usize + 3, k as usize + 3));
+        let by_source = differing(&|k| chance(k, k + 1, k as usize + 2, k as usize + 4));
+        for (name, count) in [
+            ("seed", by_seed),
+            ("step", by_step),
+            ("target", by_target),
+            ("source", by_source),
+        ] {
+            assert!(count >= 999, "{name}: only {count} of 1000 values changed");
+        }
+    }
+
+    #[test]
+    fn target_and_source_are_not_interchangeable() {
+        // Who converts whom is a different draw from the reverse.
+        let swapped = (0..1_000)
+            .filter(|&k| chance(9, 4, k, k + 1) == chance(9, 4, k + 1, k))
+            .count();
+        assert!(swapped <= 1, "{swapped} of 1000 swapped pairs were equal");
+    }
+
+    #[test]
+    fn chance_is_a_pure_function() {
+        assert_eq!(
+            chance(11, 22, 33, 44).to_bits(),
+            chance(11, 22, 33, 44).to_bits()
+        );
+    }
 
     #[test]
     fn rng_matches_reference_vectors() {
