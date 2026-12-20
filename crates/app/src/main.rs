@@ -128,8 +128,8 @@ pub struct AppSetup {
     pub rules: Option<(RuleSet, String)>,
     /// The rule library: every entry the host has that loaded, in the host's order.
     pub library: Vec<LibraryEntry>,
-    /// The first status line: the library report, for example `library: 11 entries`, or
-    /// `library: 9 entries, 2 skipped` when some did not load.
+    /// The first status line: the library report, for example `library: 12 entries`, or
+    /// `library: 10 entries, 2 skipped` when some did not load.
     pub status: String,
     /// One line per library entry that was skipped because it did not load. Start-up runs
     /// before there is a logger, so the game logs these once it has one.

@@ -1168,7 +1168,7 @@ fn dynamic_entries_stay_in_their_boxes_on_held_out_seeds_or_there_are_none() {
 /// `tests/population.rs` (200 particles, 60 steps), and for a dynamic entry without its
 /// conversions and energy by the quick check here. This test adds only the size the design names.
 #[test]
-#[ignore = "full size: steps every static rule file for 6,000 steps on 20 seeds; several minutes on 8 cores"]
+#[ignore = "full size: steps every static rule file for 6,000 steps on 20 seeds, and every dynamic entry with its conversions and energy removed for its row's steps (6,000 unless the row says otherwise; 12,000 for chain) on its 20 tuning seeds; several minutes on 8 cores"]
 fn static_rule_sets_have_zero_amplitude_under_the_dynamic_run_settings() {
     let _turn = FULL_SIZE.lock().unwrap_or_else(PoisonError::into_inner);
     let table = dynamic_table();
@@ -2356,8 +2356,9 @@ fn the_full_size_wrapper_fails_a_table_with_an_entry_outside_its_box() {
 // Energy: the split, the `starved` limit, the control and a row's own run (design 12.7)
 // ---------------------------------------------------------------------------------------------
 //
-// No file of `rules/` has an `[energy]` table yet, so everything energy adds to this suite is
-// proved here on a rule set of its own, as the stage 1 scaffolding was.
+// Everything energy adds to this suite is proved here on a rule set of its own, as the stage 1
+// scaffolding was, so that these tests do not depend on what `rules/` holds. These tests were
+// written before any file of `rules/` had an `[energy]` table; `rules/chain.toml` now has one.
 
 /// A rule file of format 3 that is not in `rules/`: the three-colour ring of [`proof_rules`]
 /// with a gain on every rule, and energy that turns each colour into the next one when it

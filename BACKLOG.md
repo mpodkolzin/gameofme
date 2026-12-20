@@ -709,6 +709,30 @@ entirely. Exploratory: no model is chosen, nothing is designed, and its place af
 - **Agentic technique:** to be chosen when the milestone starts.
 - **Harness feature:** to be chosen when the milestone starts.
 
+## Next release: genomic evolution (planned)
+
+Decided by the user on 2026-12-19: the milestones above stay as they are, and evolution with a
+genome per particle is the next release. Source brief: `docs/design/brainstorm/evolving-cells-design.md`
+(cells with a neural brain, an energy ledger, splitting with mutation, no fitness function).
+It is a different model from ours, so it is not adopted as written. Points from the
+discussion, for the architect when it starts; nothing is designed:
+
+- **Smallest step:** a per-particle genome that starts as a copy of its colour's matrix row,
+  with colour kept as the visible tag. The rule file's matrix becomes the founder genomes;
+  with mutation off, every library entry behaves as now.
+- **Heredity without a varying count:** a conversion makes the converted particle a mutated
+  copy of the converter's genome (as in Sayama's Swarm Chemistry). Splitting with a varying
+  particle count, and the brief's neural brain, are later steps.
+- **Per-species traits** (milestone 7's unbuilt stage 3) move here as per-particle trait
+  genes, so they are designed once.
+- **Prerequisites already recorded in milestone 7** (design section 13.6): bounds on large
+  energy (left documented on 2026-12-19), a `with_parts` constructor, library boxes as data,
+  resuming from a mid-run state.
+- **Changes the brief needs for this project:** an exact (integer) energy ledger if
+  conservation is asserted; no threads in the core (wasm, no dependencies); mutation drawn
+  from the stateless chance hash; a population snapshot format, since a rule file no longer
+  captures a run.
+
 ## Open decisions
 
 Defaults were set so work could continue. None has been confirmed by the user.

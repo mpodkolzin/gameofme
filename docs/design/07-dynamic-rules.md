@@ -960,3 +960,165 @@ after a nudge and `S` the file has `[energy]` and `gain`.
    do not need the forces.
 8. **`gain` without `[energy]`: refused, not ignored?** Default: refused.
 9. **Entry name.** Default: `chain`.
+
+## 13. To do (as of 2026-12-19, after commit `b3987e7`)
+
+Stages 1 and 2 are committed and pushed. This is everything still owed on the milestone, in
+the order it should be done. Items marked **(person)** need someone at the window or a
+decision from the user; agents cannot do them.
+
+### 13.1 Finish verifying stage 2
+
+The verifier of tasks 5 to 7 (runner, scaffolding, `chain`) stopped partway at a usage limit.
+One of its files, `crates/runner/tests/verifier_energy_runner.rs`, was finished and is
+committed. Still to run:
+
+- `chain` at the box's shape on at least 64 fresh seeds. Spent seeds: 1-20, 101-120, 201-264,
+  301-304, 2001-2006.
+- `chain` for 200,000 steps or more on several fresh seeds: is a colour ever lost, and when.
+- How often `survived` misreads `chain`: a last record with zero prey or grass that would
+  return (also at 300 particles in 876x493).
+- Sensitivity on at least 32 fresh seeds per nudge: radius, probability, gain, both `initial`
+  values and both drains by 10% and 20% each way, and the three matrix weights by 0.1. The
+  file's claims rest on 20 seeds.
+- The numeric claims in `rules/chain.toml` and its `LIBRARY.md` section, each reproduced or
+  not.
+- Seeded faults in the box and the scaffolding, and whether a fast test or only the full-size
+  suite catches each.
+- The benchmark on a quiet machine, `HEAD` against the parent commit: within 3% without
+  conversions and with conversions only. Neither verifier could run it under load. Also the
+  cost of the energy pass itself (`chain` against `cycle`); the benchmark has no energy row.
+
+### 13.2 Documentation fixes from the last review
+
+- Typical peak sizes are quoted twice with different values for the same run:
+  `rules/chain.toml` says 0.83, 0.76 and 0.55; `rules/LIBRARY.md` says 0.84, 0.77 and 0.56.
+  The reviewer's own count gives 0.833, 0.764 and 0.555. Have the rule-designer settle which
+  definition is meant, and make both agree.
+- `rules/LIBRARY.md`, `chain` section: "every colour's drain is 1 per second" is wrong; prey's
+  drain is 0. It should say predators and grass.
+- `rules/LIBRARY.md`, window checklist: the `cycle` line still calls it "the dynamic entry".
+- `crates/runner/tests/dynamic_library.rs`: a scaffolding comment says no file in `rules/`
+  has an `[energy]` table yet; the `#[ignore]` reason of the static control still says 6,000
+  steps, though `chain`'s control runs 12,000.
+- `crates/app/src/main.rs`: a doc comment uses `library: 11 entries` as its example.
+- The precision note (`rules/README.md`, `EnergySet` and `Conversion::gain` doc comments):
+  add that between about 16,384 and 262,144 the drain runs about 6% slow (1/64 per step
+  instead of 1/60).
+
+### 13.3 Records
+
+- An "as built" amendment to section 12. Known departures so far:
+  - `converted()` counts with or without an energy table.
+  - The save description takes two flags and names what was kept.
+  - The loader checks `[energy]` array lengths against the colour count.
+  - "Unsupported format" now reads "must be from 1 to 3".
+  - `GainWithoutEnergy` has a hint.
+  - `KeyNeedsFormat` names the key but not the rule.
+  - The scaffolding refuses a `starved` limit of `(0, inf)`, and the full-size static
+    control also strips energy.
+  - The runner's `mean` covers every record, burn-in included.
+  - The prototype's finding that chasing kills the chain did not hold on the real step: the
+    entry chases.
+  - The design's example values were changed: probability 0.004, grass delay 4, a non-zero
+    matrix.
+- The status line at the top of this document.
+- `CLAUDE.md`, the "Current state" paragraph and the crate descriptions: energy in the core,
+  format 3, the runner's `energy` object, the app's energy block, twelve library files, two
+  dynamic entries.
+- `BACKLOG.md`, milestone 7: stage 2 built, verified and reviewed, with the window check
+  pending.
+
+### 13.4 At the window (person)
+
+- **Stage 1:** `cargo run -p gameofme -- 7 --rules rules/cycle.toml`.
+  - Does the colour change travel as fronts or flicker everywhere at once?
+  - Is a round of about 3 seconds a good pace?
+  - A watch of 15 minutes or more may end in one colour; is that acceptable for a library
+    entry?
+- **Stage 2:** `cargo run -p gameofme -- 1 --rules rules/chain.toml`, two minutes.
+  - Do predators visibly close on prey and prey move away, or is it jitter?
+  - Does grass sit still?
+  - Does the predator colour spread as fronts?
+  - Is a round about every 11 seconds?
+  - Then seed 225, the shallowest measured run: are its rounds visibly shallower?
+- **Panel and save:** the `energy` block and the `gain` values show; after a nudge and `S`,
+  the file in `saved-rules/` has `format = 3`, `[energy]` and `gain`.
+- **Not this milestone, still open:** milestone 5's nine library entries have never been
+  looked at (checklist in `rules/LIBRARY.md`).
+
+### 13.5 Decisions for the user (person)
+
+- **Stage 2's open questions (12.11), all at their defaults.** Question 7 (an all-zero
+  matrix) is settled by measurement: the entry chases.
+- **Stage 1's open questions (section 11), all at their defaults,** never answered one by
+  one.
+- **Very large energy never drains.** It is documented but not bounded. Options:
+  - leave it documented;
+  - bound `gain` and `initial` in validation (rewrites tests that use `f32::MAX`);
+  - add the per-colour cap deferred in 12.2 (a format change).
+  Matters before milestone 9 mutates gains.
+- **`.claude/saved-rules/`:** two stray saves from 2026-12-15, untracked. Keep, move or
+  delete.
+
+### 13.6 Known gaps to fix or record later
+
+- `survived` reads the last record only. For `chain`, prey fall to 1 or 2 of 1,000, so a
+  healthy run can read as lost. The fix (a colour counts as present if it is reachable through
+  the rules from the colours present) is named in 12.5 and not built.
+- `chain`'s box does not pin the motion: variants with half the chase or no self weights pass
+  it. Only the golden fingerprint catches a changed matrix.
+- `row_failures` accepts a `starved` limit that asserts almost nothing (for example
+  `at_least(1.0)`); only `(0, inf)` is refused.
+- Missing metrics:
+  - the lowest count of a colour in the window (the real safety figure for predators);
+  - where a colour is (segregation, domains);
+  - direction of motion;
+  - `amplitude` as the typical swing rather than the largest;
+  - `cycles` under-counts when the mean drifts.
+- The panel prints `gain`, `initial` and `drain` unbounded: a value near `f32::MAX` is 39
+  digits wide, and `-0.0` shows as `-0`.
+- Building a rule set has an order: add energy before gains, zero the gains before removing
+  energy. A `with_parts` constructor that validates once would let milestone 9 mutate parts
+  independently.
+- The boxes of both suites live in test code and must become data before milestone 9.
+- Resuming from a mid-run state needs the step count and the energies; not supported.
+- `golden_state.rs` and the runner fixtures were recorded on one machine (macOS arm64) and may
+  differ elsewhere in the last bits.
+- From stage 1, still open:
+  - a save after `N` on a converting rule set is named `random-N-NNN.toml`;
+  - `[params]` given as a bare array still loads positionally.
+
+### 13.7 Next stage
+
+Per-species traits (section 9): per-colour `force_strength` and `friction` first, carried by
+the `with_*` methods; the grid takes the largest radius if radii become per-colour; a stated
+rule for `MetricsConfig::for_params`. It starts with an architect's design and the user's
+choices.
+
+### 13.8 Handoff (2026-12-19, end of session)
+
+Decided by the user: milestone 7 closes after stage 2. Per-species traits (13.7) are not built
+in this milestone; they move to the genomic-evolution release (`BACKLOG.md`, "Next release").
+Very large energy stays documented, not bounded. The two stray saves in `.claude/saved-rules/`
+were deleted.
+
+Done this session (uncommitted until the user asks):
+
+- 13.2, all items except the two in `rules/chain.toml` and `rules/LIBRARY.md` (peak sizes,
+  "every colour's drain", "the dynamic entry"), which wait for 13.1's figures.
+- The precision note in 13.2 was wrong as written: between 16,384 and 32,768 the drain runs
+  about 5% fast (9/512 per step), not slow; only 32,768 to 262,144 is about 6% slow (1/64).
+  Checked by the implementer with the f32 arithmetic and by hand; `rules/README.md` and the
+  `EnergySet` doc comment carry the corrected wording.
+
+Not done:
+
+- 13.1 in full. A verifier was started and stopped by the user before reporting; none of its
+  figures were kept and it left no files. Restart it from 13.1 (the benchmark on a quiet
+  machine, separately). Its seeds were never reported, so treat the list in 13.1 as the only
+  spent seeds.
+- Then: the rule-designer fixes `chain.toml` and `LIBRARY.md` from the figures; a reviewer
+  reads the whole diff since `b3987e7`; the records of 13.3; milestone 7 marked done in
+  `BACKLOG.md` and `CLAUDE.md`.
+- 13.4 (window) is still owed by a person.

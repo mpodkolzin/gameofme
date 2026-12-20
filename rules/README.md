@@ -224,7 +224,9 @@ grass; grass becomes prey after a while; prey never starves.
   (`drain * dt`) is below half a unit in the last place of that energy, subtracting the drain
   no longer changes it, and the particle never starves. With `drain = 1` and the default
   timestep of 1/60 that is any energy above 524,288; between 262,144 and 524,288 the energy
-  still falls, but at about twice the stated rate. Gains and initial energies should stay
+  still falls, but at about twice the stated rate. Below that the rate is off too: about 6%
+  slow between 32,768 and 262,144 (1/64 per step instead of 1/60) and about 5% fast between
+  16,384 and 32,768 (9/512 per step). Gains and initial energies should stay
   far below those figures. Validation does not bound them: a value this large is accepted
   like any other.
 - **A `gain` other than `0` needs the `[energy]` table.** A file with such a gain and no

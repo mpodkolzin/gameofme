@@ -237,7 +237,9 @@ fn is_valid_value(value: f32) -> bool {
 /// step's drain (`drain * dt`) is below half a unit in the last place of that energy,
 /// subtracting the drain no longer changes it, and the particle never starves. With a `drain`
 /// of 1 and the default timestep of 1/60 that is any energy above 524,288; between 262,144
-/// and 524,288 the energy still falls, but at about twice the stated rate. Initial energies
+/// and 524,288 the energy still falls, but at about twice the stated rate. Below that the rate
+/// is off too: about 6% slow between 32,768 and 262,144 (1/64 per step instead of 1/60) and
+/// about 5% fast between 16,384 and 32,768 (9/512 per step). Initial energies
 /// and the gains of conversions ([`Conversion::gain`]) should stay far below those figures.
 /// Validation does not bound them: [`EnergySet::new`] and [`RuleSet`] accept a value this
 /// large like any other.
