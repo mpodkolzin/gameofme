@@ -79,8 +79,10 @@ the test file):
   a box from it.
 - Eight seeds do not show a rare event. The first `herds` passed all three named runs, and
   about 1 unseen seed in 25 then formed a fast train late in the run. During its retune a
-  check on 16 or 32 seeds missed such a 1-in-20 event twice. Before you call a rule set
-  stable, run the late settings on 64 or more seeds that nobody has used (not 1-8, not
+  check on 16 or 32 seeds missed such a 1-in-20 event twice. That check is
+  slow, so it is left for batch verification: report the entry as "stability not checked" and
+  ask for a queue line in `BACKLOG.md`. Before anyone calls a rule set stable, it needs the
+  late settings on 64 or more seeds that nobody has used (not 1-8, not
   101-108), and say which seeds you used so the verifier can pick others. Say the same of a
   weight nudge: "passes at +0.05" needs that many seeds too.
 - A description is two to four lines: what the eye should see, then the mechanism in the

@@ -4,7 +4,8 @@ Each milestone advances the simulation and introduces one agentic technique and 
 feature, so the three project goals move together. Milestones are in dependency order. Work on
 one at a time; the architect breaks the current one into tasks when it starts.
 
-Status values: `done`, `in progress`, `next`, `planned`. Later milestones are deliberately
+Status values: `done`, `in progress`, `built` (developed and tested, batch verification
+pending), `next`, `planned`. Later milestones are deliberately
 loose and get refined when they come up.
 
 | # | Milestone | Status |
@@ -14,14 +15,15 @@ loose and get refined when they come up.
 | 2 | Rendering | done |
 | 3 | Spatial hash | done |
 | 4 | Rule files, headless runner and metrics | done |
-| 5 | Rule library | in progress |
+| 5 | Rule library | built |
 | 6 | Interactive controls | done |
 | 6b | Blob render mode (metaballs) | planned |
-| 7 | Dynamic rules | in progress |
+| 7 | Dynamic rules | built |
 | 7b | Web build | planned |
 | 8 | Adaptive rules | planned |
 | 9 | Evolution | planned |
 | 10 | Second engine (soft bodies), exploratory | planned |
+| V | Batch verification, run when the user says so | planned |
 
 ## 0. Scaffold (done)
 
@@ -435,7 +437,7 @@ particles and exact species and the dots are what rule tuning needs.
 - **Agentic technique:** to be chosen when the milestone starts.
 - **Harness feature:** to be chosen when the milestone starts.
 
-## 7. Dynamic rules
+## 7. Dynamic rules (built; batch verification and window check pending)
 
 Rules that change during a run instead of staying fixed: for example weights that vary with
 time, with local density, or with per-particle state such as energy or age. The design is open
@@ -604,14 +606,13 @@ figures, and added eight fast tests of the dynamic suite's scaffolding. After it
 957 passed, 0 failed, 9 ignored; clippy, fmt and the wasm check pass; the full-size dynamic
 suite passes with the same figures as before.
 
-To do before this stage closes:
+Pending for this stage:
 
-- **Window (a person).** Nobody has seen a converting run. `cargo run -p gameofme -- 7 --rules
+- **Window (a person),** in the batch verification queue. Nobody has seen a converting run. `cargo run -p gameofme -- 7 --rules
   rules/cycle.toml`, or `]` to `cycle`. The list is in the design's section 8 and in
   `rules/LIBRARY.md`; the open question is fronts against a uniform flicker, and whether a
   round of about 3 seconds is a good pace. A watch of 15 minutes or more may end in a single
   colour; say whether that is acceptable for a library entry.
-- **The commit,** when the user asks. Nothing of milestone 7 is committed.
 
 Left open, to record or fix later:
 
@@ -622,16 +623,27 @@ Left open, to record or fix later:
   continue the same history; a future save or resume of state must carry the step count.
 - The boxes of the dynamic entries live in test code, like the static ones; both must become
   data before milestone 9.
-- The format code is written for one optional table; `[energy]` (format 3) needs it
-  generalised.
 - A save after `N` on a converting rule set is named `random-N-NNN.toml`; its description
   says the conversions were kept but cannot name where they came from.
 - `[params]` given as a bare array still loads positionally (older than this milestone).
 - The golden fingerprints were recorded on one machine (macOS arm64) and may all differ on
   another, because of the platform's `exp`.
 
-Next stages of this milestone, not started: energy and starvation (predator, prey, grass),
-then per-species traits. Both are outlined in the design's section 9.
+### Second stage: energy and starvation (built 2026-12-18 and 2026-12-19)
+
+Design: section 12 of `docs/design/07-dynamic-rules.md`, with its amendment "stage 2 as built".
+A colour may have `initial` energy, a `drain` per second and a colour it becomes at zero
+(`starve_to`), and a conversion rule may give its converter a `gain`. The count stays fixed.
+Rule files carry it as `format = 3`. The library entry is `rules/chain.toml` (predators, prey
+and grass, a round of about 640 steps), 20 of 20 seeds surviving on the tuning and the held-out
+seeds; its figures are in `rules/LIBRARY.md`.
+
+The core, rule files and app were verified and reviewed. The verification of the runner, the
+test scaffolding and `chain` stopped partway and is in the batch verification queue. Known gaps
+are in the design's section 13.6.
+
+The user closed the milestone to further development on 2026-12-19. Per-species traits moved to
+the genomic-evolution release.
 
 - **Done when:** at least one dynamic mechanism is expressible in a rule file, is still
   deterministic, and produces behaviour no static rule set in the library shows.
@@ -708,6 +720,29 @@ entirely. Exploratory: no model is chosen, nothing is designed, and its place af
   the candidates.
 - **Agentic technique:** to be chosen when the milestone starts.
 - **Harness feature:** to be chosen when the milestone starts.
+
+## V. Batch verification
+
+Decided by the user on 2026-12-22: development and fast tests come first, and the slow checks
+are run together in this milestone instead of after each task. The rules are in `CLAUDE.md`,
+"Development first, verification in batches". It has a letter because it has no fixed place in
+the order: the user starts it, and it can be run more than once.
+
+- **What it runs:** the `verifier` agent over everything in the queue, both full-size library
+  suites (once, on the final code), the many-seed and long runs the queue asks for, the
+  benchmark if the step changed, and the window checks, which need a person.
+- **Done when:** every queue line has passed or has a recorded failure that the user has
+  accepted, and the milestones it covers are moved from `built` to `done`.
+
+Queue (add a line when a task finishes; remove it when it has been checked):
+
+- Milestone 5, window: the nine static library entries (`rules/LIBRARY.md`).
+- Milestone 7, stage 2 (`b3987e7`): the unfinished verification of the runner, the scaffolding
+  and `chain`: fresh seeds, long runs, sensitivity, seeded faults and the benchmark. The list,
+  with the seeds already spent, is in `docs/design/07-dynamic-rules.md`, section 13.1. Its item
+  on numeric claims is partly done: the typical peak sizes were reproduced on 2026-12-22.
+- Milestone 7, window: `cycle` and `chain`, and the panel's energy block and a save. The
+  questions are in section 13.4 of the same document.
 
 ## Next release: genomic evolution (planned)
 

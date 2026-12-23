@@ -1,8 +1,10 @@
 # Milestone 7 design: dynamic rules (conversion on contact)
 
-Status: the first stage (conversion on contact, tasks 1 to 8) was built on 2026-12-16 and
-2026-12-17; the window check is pending, and energy and per-species traits (section 9) are
-not started. Written 2026-12-16 by the architect, before anything was run: every threshold
+Status: closed to development on 2026-12-19, by the user's decision, after two stages:
+conversion on contact (built 2026-12-16 and 2026-12-17) and energy and starvation (section 12,
+built 2026-12-18 and 2026-12-19). What is left of the verification (13.1) and the window checks
+(13.4) wait in the queue of `BACKLOG.md`, "Batch verification". Per-species traits moved to the
+genomic-evolution release. Written 2026-12-16 by the architect, before anything was run: every threshold
 in the body is a starting value, and the measured results are in the amendment "as built"
 near the end and in `rules/LIBRARY.md`.
 
@@ -961,7 +963,28 @@ after a nudge and `S` the file has `[energy]` and `gain`.
 8. **`gain` without `[energy]`: refused, not ignored?** Default: refused.
 9. **Entry name.** Default: `chain`.
 
+## Amendment: stage 2 as built (2026-12-19)
+
+Where the code departs from section 12.
+
+- `converted()` counts with or without an energy table.
+- The save description takes two flags and names what was kept.
+- The loader checks the `[energy]` array lengths against the colour count.
+- "Unsupported format" now reads "must be from 1 to 3".
+- `GainWithoutEnergy` has a hint. `KeyNeedsFormat` names the key but not the rule.
+- The test scaffolding refuses a `starved` limit of `(0, inf)`, and the full-size static control
+  also strips energy.
+- The runner's `mean` energy covers every record, burn-in included.
+- The prototype's finding that chasing kills the chain did not hold on the real step: the entry
+  chases.
+- The example values were changed: probability 0.004, grass delay 4, a non-zero matrix.
+
 ## 13. To do (as of 2026-12-19, after commit `b3987e7`)
+
+Update, 2026-12-22: 13.2 and 13.3 are done. 13.1 and 13.4 moved to the batch verification
+queue in `BACKLOG.md`; the lists below are still the detail of what to check. The peak sizes of
+13.2 were settled as the median over all rounds of seeds 1-20 from step 1,000 on: 0.84, 0.77
+and 0.56.
 
 Stages 1 and 2 are committed and pushed. This is everything still owed on the milestone, in
 the order it should be done. Items marked **(person)** need someone at the window or a

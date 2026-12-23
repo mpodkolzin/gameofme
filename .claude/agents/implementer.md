@@ -23,8 +23,12 @@ How to work:
   the result is reproducible, and assert on numbers.
 - Check Bevy APIs against the version in `Cargo.lock` before using them; the API changes
   between releases and remembered signatures are often out of date.
-- Before reporting, run `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and
-  `cargo test`.
+- While working, run only the tests of the crate you are changing. Before reporting, run
+  `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` once, plus the
+  wasm check if you changed the app.
+- Do not run the full-size suites (`--ignored`), many-seed sweeps or benchmarks unless the
+  task asks for them. They are left for batch verification; list in your report what it should
+  check about your change.
 - If the shared harness tools (`harness_*`) are available, claim the paths you will edit before
   editing and release them when done. Log a dead end when you abandon an approach.
 - Do not commit.

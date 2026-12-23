@@ -4,8 +4,8 @@ name = "chain"
 description = """
 A food chain of three colours: predators (0), prey (1) and grass (2). The three counts rise
 and fall in turn, in the order predators, grass, prey. A round takes about 640 steps, and a
-typical peak is about 0.83 of the particles for predators, 0.76 for grass and 0.55 for prey
-(measured at 1,000 particles in a 1600x900 world). Predators should be seen closing on prey
+typical peak is about 0.84 of the particles for predators, 0.77 for grass and 0.56 for prey
+(medians, measured at 1,000 particles in a 1600x900 world). Predators should be seen closing on prey
 and prey moving away from them while grass sits still; that is a claim for the eye, since
 nothing measures direction. No colour was lost in 12,000 steps on 104 seeds, or in 60,000
 steps on 4 seeds.

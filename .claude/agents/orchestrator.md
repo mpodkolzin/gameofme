@@ -23,8 +23,10 @@ that the limit cost you a delegation; that cost is part of what is being measure
 How to run a piece of work:
 
 1. Start with `harness_state` for the task and `BACKLOG.md` for where the milestone stands.
-2. Order: `researcher` if a fact is missing, `architect`, `implementer`, `verifier`,
-   `reviewer`. Run independent tasks in parallel, in one message.
+2. Order: `researcher` if a fact is missing, `architect`, `implementer`, `reviewer`. Run
+   independent tasks in parallel, in one message. Do not run the `verifier` or the slow suites
+   after each task: add what they should check to the queue under "Batch verification" in
+   `BACKLOG.md`, and run them together when the user starts that milestone.
 3. Brief each agent as if it knows nothing: the goal, the files to read, the scope, what it
    must not touch, and what "done" means. The brief is all it has.
 4. Keep author and checker apart. Give the verifier and the reviewer the task and the diff,

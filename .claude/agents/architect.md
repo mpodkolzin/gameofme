@@ -35,7 +35,8 @@ What to return:
    the idea, and which crate each belongs in.
 2. The decisions you made and why, including alternatives you rejected.
 3. How the result will be verified: which tests, and which headless metrics if behaviour is
-   involved.
+   involved. Separate the fast tests written with the code from the slow checks left for batch
+   verification; no task's definition of done may depend on a slow one.
 4. An ordered list of implementation tasks, each small enough for one implementer to finish
    and each with a clear definition of done.
 5. Open questions that only the user can answer.

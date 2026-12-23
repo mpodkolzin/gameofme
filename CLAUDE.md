@@ -34,8 +34,9 @@ rest); the full controls checklist of milestone 2 was last run on 2026-12-10. Ag
 see the window, so any change to what is drawn needs a person to look again. Update this
 section as milestones land.
 
-Milestone 7 (dynamic rules) has its first stage built on 2026-12-16 and 2026-12-17, with the
-window check pending: conversion on contact with a fixed particle count. A rule set may carry
+Milestone 7 (dynamic rules) is built in two stages and closed to development (the user's
+decision, 2026-12-19), with part of its verification and the window check waiting in the batch
+verification queue of `BACKLOG.md`. Stage 1, built on 2026-12-16 and 2026-12-17: conversion on contact with a fixed particle count. A rule set may carry
 conversion rules ("a particle of colour `by` within a contact radius of one of colour `from`
 turns it into `to` with a probability per step and pair"), rule files carry them as
 `format = 2`, the runner reports per-colour population series and figures on request, and the
@@ -44,8 +45,13 @@ rising and falling about every 200 steps), with a box in
 `crates/runner/tests/dynamic_library.rs`. The box holds at the standard settings only (the
 swing shrinks as the particle count grows), and in a very long run a colour can die out for
 good (one seen at about 60,000 steps). The design is `docs/design/07-dynamic-rules.md`.
-Nobody has looked at a converting run in the window. Not built: energy and starvation, and
-per-species traits (design section 9).
+Stage 2, built on 2026-12-18 and 2026-12-19: energy and starvation (design section 12). A colour
+may have an `initial` energy, a `drain` per second and a colour it becomes at zero
+(`starve_to`), and a conversion may give its converter a `gain`; rule files carry this as
+`format = 3`. Its entry is `rules/chain.toml` (predators, prey and grass, a round of about 640
+steps). The library now has eleven entries, nine static and two dynamic, beside `sample.toml`.
+Nobody has looked at a converting run in the window. Per-species traits were not built; they
+moved to the genomic-evolution release (`BACKLOG.md`, "Next release").
 
 - `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
   `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour
@@ -58,7 +64,10 @@ per-species traits (design section 9).
   field and value. A `RuleSet` may hold a `ConversionSet` (`conversions()`); `with_matrix`,
   `with_params` and `with_conversions` give a revalidated copy with one part replaced and
   every other part kept, and are the way to edit a rule set (`RuleSet::new` gives one with no
-  conversions). The step decides conversions from the colours at the start of the step and
+  conversions). It may also hold an `EnergySet` (`energy()`, `with_energy`): add energy before
+  giving a conversion a gain, and zero the gains before removing it. After the move the step
+  credits gains, drains and starves, then converts; energy never affects which conversions
+  happen. `Simulation::starved` and `converted` count events. The step decides conversions from the colours at the start of the step and
   applies them after the move; the random draw is a stateless hash of the simulation's chance
   seed, the step count and the two particle indices (`rng::chance`), so it uses no `Rng`
   stream. `from_seed` sets the chance seed to the seed. A rule set without conversions takes
@@ -69,8 +78,8 @@ per-species traits (design section 9).
   format reference is `rules/README.md`, and `rules/` is the rule library directory.
   `load_dir` lists and loads a directory's rule files, `render_numbered` gives the file name
   and text of a numbered save without touching a file, and `save_numbered` writes the first
-  free `<base>-NNN.toml` and never overwrites. A build reads `format` 1 and 2; the
-  `[conversion]` table needs format 2, and the writer emits the lowest version that can
+  free `<base>-NNN.toml` and never overwrites. A build reads `format` 1 to 3; the
+  `[conversion]` table needs format 2, `[energy]` and `gain` need format 3, and the writer emits the lowest version that can
   express the value (`format_of`), so a rule set without conversions is still written as
   format 1. A save larger than the 4 MiB load limit is refused.
 - `crates/runner` (`gameofme-runner`, binary `gameofme-run`): steps a rule file over several
@@ -79,7 +88,9 @@ per-species traits (design section 9).
   `serde` and `serde_json`. Third-party dependencies are allowed in these two crates only.
   With `--population-every N` each run also carries per-colour counts over time and figures
   from them (`survived`, and per colour amplitude, cycles, period and phase; module
-  `population`), and the summary a survival fraction; without the flag the JSON is unchanged.
+  `population`), and the summary a survival fraction; a rule set with
+  energy adds an `energy` object (starved, converted, mean per colour). Without the flag the
+  JSON is unchanged.
   The figures' known weaknesses are listed in section 6 of the milestone 7 design.
 - `crates/app` (`gameofme`): the Bevy 0.20 front end. It owns a `Simulation` in the `SimState`
   resource, steps it in `FixedUpdate` at 60 Hz (at most 2 steps per frame), and redraws one
@@ -96,7 +107,7 @@ per-species traits (design section 9).
   `with_params` (never `RuleSet::new`, which would drop the conversions) and swaps it in. A
   nudge keeps the particles; a library switch or randomise rebuilds from the current seed at
   step 0. Every simulation the app builds carries the run's seed as its chance seed, so
-  `Shift+R` replays a converting run exactly. Conversions are kept across nudges, `N`,
+  `Shift+R` replays a converting run exactly. Conversions and energy are kept across nudges, `N`,
   library switches and saves, are shown read-only in the panel, and cannot be edited with
   keys; `r_attract` cannot be nudged below the contact radius.
   `--rules PATH` loads a rule file; without it the app draws random rules per seed, as before,
@@ -177,12 +188,12 @@ cargo run -q --release -p gameofme-runner -- rules/sample.toml --steps 0   # the
 cargo run -q --release -p gameofme-runner -- rules/cycle.toml --seeds 1-20 --steps 6000 --burn-in 1000 --population-every 10   # a dynamic entry: per-colour counts over time and their figures
 cargo test                                  # whole workspace
 cargo test -p gameofme-sim                  # core only; fast, does not build Bevy
-cargo test --release -p gameofme-runner --test rule_library -- --ignored --nocapture   # the full-size library suite, ignored by default; about 5 minutes on 8 cores; run it when crates/sim or rules/ changes
-cargo test --release -p gameofme-runner --test dynamic_library -- --ignored --nocapture   # the full-size suite of the dynamic entries (tuning and held-out seeds) and the zero-amplitude control of the static ones; run it when crates/sim or rules/ changes
+cargo test --release -p gameofme-runner --test rule_library -- --ignored --nocapture   # the full-size library suite, ignored by default; about 5 minutes on 8 cores; batch verification only
+cargo test --release -p gameofme-runner --test dynamic_library -- --ignored --nocapture   # the full-size suite of the dynamic entries (tuning and held-out seeds) and the zero-amplitude control of the static ones; batch verification only
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo check -p gameofme --target wasm32-unknown-unknown   # a gate on every change to the app; proves it compiles for the browser, not that it runs there
-cargo bench -p gameofme-sim --bench step    # step time, grid against all-pairs; about 35 s
+cargo bench -p gameofme-sim --bench step    # step time, grid against all-pairs; about 35 s; batch verification only, unless the task is about speed
 ```
 
 The keys in the app, as `--help` prints them:
@@ -211,7 +222,8 @@ repository root: the library (`rules/`) and the saves are relative to the workin
 ordinary rule file and can be given to the runner or to `--rules`.
 
 The first build compiles Bevy and takes several minutes; later builds are incremental.
-Before reporting work as done, run the tests and clippy and state the actual result.
+Before reporting work as done, run the fast checks (see "Development first, verification in
+batches") and state the actual result.
 
 The runner's cost grows with the square of the particle count in a fixed world: 100,000
 particles take about 12.5 s per step. Keep to a few thousand, and shrink the world with the
@@ -239,9 +251,29 @@ below, and integrates the results. It should not write large changes itself.
 its prompt, so check that they were followed. No agent may spawn further agents.
 
 The usual order for a feature is researcher (if a fact is missing), architect, implementer,
-verifier, reviewer. Keep author and checker separate: give the verifier and reviewer the task
-and the diff, not the implementer's explanation. Give every delegated agent the goal, the files
-to read, the scope and what "done" means, since the brief is all it knows.
+reviewer. The verifier runs later, once for several features (next section). Keep author
+and checker separate: give the verifier and reviewer the task and the diff, not the
+implementer's explanation. Give every delegated agent the goal, the files to read, the scope
+and what "done" means, since the brief is all it knows.
+
+### Development first, verification in batches
+
+Decided by the user on 2026-12-22, because verification runs took too long.
+
+- **During development, run the fast checks only:** the tests of the crate being changed while
+  working, then `cargo test`, clippy and `cargo fmt --check` once before reporting, plus the
+  wasm check for a change to the app. New behaviour still comes with its tests. Short runner
+  calls to see or tune a behaviour are fine.
+- **Leave for the batch:** the `verifier` agent, the two full-size library suites
+  (`--ignored`), sweeps over many seeds or very long runs, comparisons against a build of an
+  older commit, and benchmarks. Do not start these during development unless the user asks. If
+  a change looks risky without one, say so and let the user decide.
+- **Queue what was left out.** When a task finishes, add a line to the queue under "Batch
+  verification" in `BACKLOG.md`: what changed, the commit if there is one, and what to check.
+- **Report it honestly.** Such work is "built, verification pending", not "verified" or `done`.
+  Development of later milestones goes on meanwhile.
+- **The batch is a milestone of its own,** started when the user says so. It works through the
+  whole queue at once; failures go to an implementer, and only the failed checks are rerun.
 
 When a new agent, hook, skill or workflow is added to the project, record it here in one line.
 
