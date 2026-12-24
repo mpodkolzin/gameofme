@@ -21,9 +21,9 @@ loose and get refined when they come up.
 | 7 | Dynamic rules | built |
 | 7b | Web build | planned |
 | 8 | Adaptive rules | built |
-| 9 | Evolution | planned |
+| 9 | Evolution | in progress |
 | 10 | Second engine (soft bodies), exploratory | planned |
-| V | Batch verification, run when the user says so | planned |
+| V | Batch verification, run when the user says so | in progress |
 
 ## 0. Scaffold (done)
 
@@ -705,6 +705,31 @@ over generations. Decide between a fixed fitness function and novelty search.
   driven by plain code and evolution with an agent in the loop proposing mutations.
 - **Harness feature:** scripted workflows and scheduled runs.
 
+Designed on 2026-12-24 in `docs/design/09-evolution.md`; nothing is built. The user has seen a
+summary and has not yet approved the design or answered its questions.
+
+To do, in order:
+
+- [ ] User: answer the decisions in section 1 of the design. Defaults proposed: group motion as
+  the measure; success is beating at least 3 of `chasers`, `herds`, `drifters` and `boil` on
+  held-out seeds; winners enter as a separate `evolved-*` kind, up to 3, which also changes two
+  name lists in the app's tests; the agent-against-code comparison runs in this milestone, after
+  the plain-code result. Also open: how the night run is started, and whether to allow its
+  script in `.claude/settings.json`.
+- [ ] Tasks 1 and 2 (group metrics in the core and the runner), then a review.
+- [ ] Tasks 3 to 7 (measure, genome, archive, store, confirm and holdout, night script).
+- [ ] Tasks 8 and 9 (the night run, a look at the elites, the library entries).
+- [ ] Tasks 10 to 12 (agent arm, comparison, closing the records).
+- [ ] Add the lines of the design's section 10 to the batch queue as the tasks finish.
+
+Loose ends from before this milestone:
+
+- [ ] The batch verification started on 2026-12-23 is unfinished and its queue is still full.
+  `crates/sim/tests/verifier_m8_adaptation.rs` comes from it and is uncommitted; check that it
+  is complete and passes before committing it.
+- [ ] The harness log server failed to connect on 2026-12-24, so that session logged nothing
+  there, including no handoff.
+
 ## 10. Second engine (soft bodies), exploratory
 
 Raised by the user on 2026-12-15 as something to explore eventually: amoeba-like bodies whose
@@ -748,6 +773,8 @@ the order: the user starts it, and it can be run more than once.
   benchmark if the step changed, and the window checks, which need a person.
 - **Done when:** every queue line has passed or has a recorded failure that the user has
   accepted, and the milestones it covers are moved from `built` to `done`.
+
+First run started by the user on 2026-12-23, on `ed42ac9`.
 
 Queue (add a line when a task finishes; remove it when it has been checked):
 
