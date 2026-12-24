@@ -20,7 +20,7 @@ loose and get refined when they come up.
 | 6b | Blob render mode (metaballs) | planned |
 | 7 | Dynamic rules | built |
 | 7b | Web build | planned |
-| 8 | Adaptive rules | planned |
+| 8 | Adaptive rules | built |
 | 9 | Evolution | planned |
 | 10 | Second engine (soft bodies), exploratory | planned |
 | V | Batch verification, run when the user says so | planned |
@@ -669,15 +669,30 @@ move. Notes, findings checked against source and a task outline (W0 to W8) are i
   the dependency rule), the build tool, and a GitHub Pages workflow.
 - **Done when:** to be set when the milestone starts.
 
-## 8. Adaptive rules
+## 8. Adaptive rules (built; batch verification and window check pending)
+
+Started on 2026-12-22. The user chose it ahead of 6b and 7b; the web build is skipped for now.
+Built and reviewed on 2026-12-23. Design: `docs/design/08-adaptive-rules.md`; its section 12 has the
+result, the tuning rounds and what differs from the design.
+
+- **Result:** on held-out seeds 701-708, run once, one controller (`controllers/hold-half.toml`)
+  took four poor starts into the band by step 1,445 at the latest and held it for at least 99.4%
+  of the readings after step 4,000. The control, with both gains at 0, held 0%.
+
+- **Target:** the share of particles in clusters, held between 0.40 and 0.60. Cluster count was
+  the first idea, but it rises and then falls as clusters merge, so it cannot steer a controller.
+- **Actuator:** one bias added to every weight, set by a PI controller inside the step, and
+  described by an optional `[adaptation]` table (`format = 4`).
 
 Close the loop inside a run: the simulation measures itself and adjusts its own rules toward a
 target, such as holding cluster count in a range.
 
-- **Done when:** a run started from a poor rule set reaches and holds a stated metric target.
+- **Done when:** a run started from a poor rule set reaches and holds a stated metric target. The
+  numbers are in the design's section 8.
 - **Agentic technique:** evaluator and optimiser. One agent proposes a controller, another
   scores it, and they repeat.
-- **Harness feature:** to be chosen when the milestone starts.
+- **Harness feature:** a skill that holds the one scoring command, so the agent that tunes and
+  the agent that scores use the same yardstick.
 
 ## 9. Evolution
 
@@ -741,6 +756,26 @@ Queue (add a line when a task finishes; remove it when it has been checked):
   and `chain`: fresh seeds, long runs, sensitivity, seeded faults and the benchmark. The list,
   with the seeds already spent, is in `docs/design/07-dynamic-rules.md`, section 13.1. Its item
   on numeric claims is partly done: the typical peak sizes were reproduced on 2026-12-22.
+- Milestone 8 (`5093453` and `4e43508`): the verifier over the whole
+  change, and:
+  - The score on at least 64 fresh seeds (1-8 and 701-708 are spent), and `frost` for 20,000 steps
+    on many seeds: does the controller really stay in the band? In tuning, other gains failed on one
+    or two seeds of eight, sometimes only after step 9,000. Then 200,000 steps on a few seeds.
+  - Sensitivity to the gains, `every`, particle count and world size.
+  - Recompute a score from ordinary reports and `--adaptation-trace`; compare the 6.2 command's
+    bytes across `--jobs` values.
+  - Against a build of `b4f5506`: runner JSON for every file in `rules/`, with and without
+    `--population-every`; `to_toml` output for the library and random rule sets; the step benchmark
+    without an adaptation.
+  - Grid against all-pairs with an adaptation, on many seeds and long runs; repeated `set_rules`
+    during an adapting run; malformed and random `[adaptation]` tables; random key sequences in the
+    app.
+  - `cycle` and `chain` with an adaptation: does a colour die out more often?
+  - Step time in the app at `every = 5`, above all on dense rule sets such as `continents`.
+- Milestone 8, window (how to open one is in the design's section 12.4): is the adaptation block
+  readable and does the panel still fit with conversions and energy shown; does its live line, at up
+  to 12 changes a second with `every = 5`, distract; does the picture jerk as the bias changes; does
+  a nudge keep the bias?
 - Milestone 7, window: `cycle` and `chain`, and the panel's energy block and a save. The
   questions are in section 13.4 of the same document.
 

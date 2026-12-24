@@ -53,6 +53,13 @@ steps). The library now has eleven entries, nine static and two dynamic, beside 
 Nobody has looked at a converting run in the window. Per-species traits were not built; they
 moved to the genomic-evolution release (`BACKLOG.md`, "Next release").
 
+Milestone 8 (adaptive rules) is built and reviewed (2026-12-23), with batch verification and the
+window check in the queue of `BACKLOG.md`. A rule set may carry an adaptation: every few steps the
+simulation measures its share of clustered particles and adds one bias to every weight, set by a
+PI controller, to hold that share in a band. Rule files carry it as `format = 4`. The tuned
+controller is `controllers/hold-half.toml`; it passed on held-out seeds 701-708. No library entry
+uses it. The design, the result and the tuning rounds are in `docs/design/08-adaptive-rules.md`.
+
 - `crates/sim` (`gameofme-sim`): the simulation core, with no dependencies. `Simulation` owns a
   `World`, a `RuleSet`, `Particles` and a fixed `dt`, and advances with `step()`. Neighbour
   search sits behind the `NeighbourSearch` trait: `SpatialGrid` (a wrapped grid, the default)
@@ -67,7 +74,11 @@ moved to the genomic-evolution release (`BACKLOG.md`, "Next release").
   conversions). It may also hold an `EnergySet` (`energy()`, `with_energy`): add energy before
   giving a conversion a gain, and zero the gains before removing it. After the move the step
   credits gains, drains and starves, then converts; energy never affects which conversions
-  happen. `Simulation::starved` and `converted` count events. The step decides conversions from the colours at the start of the step and
+  happen. It may also hold an `Adaptation` (`adaptation()`, `with_adaptation`). `Simulation::rules()`
+  always returns the authored rules; the biased weights are derived state, read with
+  `matrix_in_force()`, and `Simulation::adaptation()` gives the last reading and the bias. Never
+  feed `adapted(bias)` back as authored rules. `set_rules` keeps the bias when old and new rules
+  both adapt. `Simulation::starved` and `converted` count events. The step decides conversions from the colours at the start of the step and
   applies them after the move; the random draw is a stateless hash of the simulation's chance
   seed, the step count and the two particle indices (`rng::chance`), so it uses no `Rng`
   stream. `from_seed` sets the chance seed to the seed. A rule set without conversions takes
@@ -78,8 +89,8 @@ moved to the genomic-evolution release (`BACKLOG.md`, "Next release").
   format reference is `rules/README.md`, and `rules/` is the rule library directory.
   `load_dir` lists and loads a directory's rule files, `render_numbered` gives the file name
   and text of a numbered save without touching a file, and `save_numbered` writes the first
-  free `<base>-NNN.toml` and never overwrites. A build reads `format` 1 to 3; the
-  `[conversion]` table needs format 2, `[energy]` and `gain` need format 3, and the writer emits the lowest version that can
+  free `<base>-NNN.toml` and never overwrites. A build reads `format` 1 to 4; the
+  `[conversion]` table needs format 2, `[energy]` and `gain` need format 3, `[adaptation]` needs format 4, and the writer emits the lowest version that can
   express the value (`format_of`), so a rule set without conversions is still written as
   format 1. A save larger than the 4 MiB load limit is refused.
 - `crates/runner` (`gameofme-runner`, binary `gameofme-run`): steps a rule file over several
@@ -92,6 +103,10 @@ moved to the genomic-evolution release (`BACKLOG.md`, "Next release").
   energy adds an `energy` object (starved, converted, mean per colour). Without the flag the
   JSON is unchanged.
   The figures' known weaknesses are listed in section 6 of the milestone 7 design.
+  A rule set with an adaptation adds an `adaptation` object per run (when the band was reached, how
+  long it was held, the bias; readings with `--adaptation-trace`). `--score-starts A,B,...` scores
+  the controller of the positional file over those starts, each with a zero-gain control, and
+  prints a different JSON document (module `adaptation`, `score`).
 - `crates/app` (`gameofme`): the Bevy 0.20 front end. It owns a `Simulation` in the `SimState`
   resource, steps it in `FixedUpdate` at 60 Hz (at most 2 steps per frame), and redraws one
   mesh from the core's arrays each frame. Modules: `simulation`, `render`, `camera`, `hud`,
@@ -109,7 +124,8 @@ moved to the genomic-evolution release (`BACKLOG.md`, "Next release").
   step 0. Every simulation the app builds carries the run's seed as its chance seed, so
   `Shift+R` replays a converting run exactly. Conversions and energy are kept across nudges, `N`,
   library switches and saves, are shown read-only in the panel, and cannot be edited with
-  keys; `r_attract` cannot be nudged below the contact radius.
+  keys. So is an adaptation, with its last reading and bias; the matrix shown and saved is the
+  authored one; `r_attract` cannot be nudged below the contact radius.
   `--rules PATH` loads a rule file; without it the app draws random rules per seed, as before,
   until the first edit, switch or randomise pins the rules. The library is `rules/`, read once
   at start-up relative to the working directory. The app's tests have `gameofme-runner` as a
@@ -119,6 +135,9 @@ moved to the genomic-evolution release (`BACKLOG.md`, "Next release").
   it changes the picture and needs a person at the window.
 - `.claude/agents/`: the project's agent definitions, listed under "Working with agents".
 - `.claude/skills/run-app/`: a skill describing how to launch the app, for people and agents.
+- `.claude/skills/score-controller/`: a skill with the one fixed command that scores a controller,
+  so the agent that tunes and the agent that scores use the same yardstick.
+- `controllers/`: rule files of which only the `[adaptation]` table matters, for `--score-starts`.
 - `docs/design/`: one design per milestone, written by the architect. The implementer builds
   from it and the verifier checks against it.
 
