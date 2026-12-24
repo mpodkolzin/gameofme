@@ -36,6 +36,7 @@
 //! # Ok::<(), SimError>(())
 //! ```
 
+mod adaptation;
 mod error;
 mod grid;
 mod metrics;
@@ -47,6 +48,7 @@ mod sim;
 mod vec2;
 mod world;
 
+pub use adaptation::{Adaptation, AdaptationStatus};
 pub use error::SimError;
 pub use grid::SpatialGrid;
 pub use metrics::{Metrics, MetricsConfig, colour_counts, mean_energy, measure, size_histogram};

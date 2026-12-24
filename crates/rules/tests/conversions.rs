@@ -222,7 +222,7 @@ impl Drop for ScratchDir {
 
 #[test]
 fn format_version_is_the_newest_version_read() {
-    assert_eq!(FORMAT_VERSION, 3);
+    assert_eq!(FORMAT_VERSION, 4);
     assert!(
         parse(&example_with(
             "format = 2\n",
@@ -372,7 +372,7 @@ fn a_format_2_file_without_the_table_loads_as_the_format_1_value() {
 
 #[test]
 fn unsupported_versions_name_the_versions_read() {
-    for found in [0_u32, 4, 5, 4_294_967_295] {
+    for found in [0_u32, 5, 6, 4_294_967_295] {
         // With the table and without it, and whatever else is wrong with the file.
         for text in [
             example_with("format = 2\n", &format!("format = {found}\n")),
@@ -390,7 +390,7 @@ fn unsupported_versions_name_the_versions_read() {
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "unsupported format {found}: the `format` key must be from 1 to 3, the \
+                    "unsupported format {found}: the `format` key must be from 1 to 4, the \
                      versions this build reads"
                 )
             );
@@ -1353,7 +1353,7 @@ fn load_dir_loads_a_directory_of_both_versions() {
     .unwrap();
     fs::write(
         dir.0.join("e-future.toml"),
-        example_with("format = 2\n", "format = 4\n"),
+        example_with("format = 2\n", "format = 5\n"),
     )
     .unwrap();
     save_numbered(&dir.0, "f-saved", "", &example_rules()).unwrap();
@@ -1393,7 +1393,7 @@ fn load_dir_loads_a_directory_of_both_versions() {
     assert!(
         matches!(
             entries[4].1,
-            Err(RuleFileError::UnsupportedFormat { found: 4 })
+            Err(RuleFileError::UnsupportedFormat { found: 5 })
         ),
         "{:?}",
         entries[4].1

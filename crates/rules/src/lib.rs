@@ -2,23 +2,25 @@
 //!
 //! A rule file holds a format version, a name, an optional description, the interaction
 //! matrix and all six parameters, from format 2 an optional `[conversion]` table (a contact
-//! radius and a list of conversion rules), and from format 3 an optional `[energy]` table
-//! (three arrays with one entry per colour) and an optional `gain` key in a conversion rule.
+//! radius and a list of conversion rules), from format 3 an optional `[energy]` table
+//! (three arrays with one entry per colour) and an optional `gain` key in a conversion rule,
+//! and from format 4 an optional `[adaptation]` table (a band for the share of clustered
+//! particles and the controller that holds it).
 //! The format reference is `rules/README.md` at the repository root.
 //!
-//! [`parse`] reads formats 1 to 3. [`to_toml`] writes the lowest version that can express
-//! the value ([`format_of`]): 3 for a rule set with an energy table, 2 for one with
-//! conversions only, and 1 for one with neither.
+//! [`parse`] reads formats 1 to 4. [`to_toml`] writes the lowest version that can express
+//! the value ([`format_of`]): 4 for a rule set with an adaptation, otherwise 3 for one with
+//! an energy table, 2 for one with conversions only, and 1 for one with none of them.
 //!
 //! This crate checks only the file's shape: that it is TOML with exactly the expected keys,
 //! that the format version is one it reads and allows the tables used, and that the matrix is
 //! square (after the core's limit on the number of rows, so the advice in the "not square"
 //! message can be followed). Every rule about the values themselves (weights in `[-1, 1]`,
 //! ordered radii, probabilities in `[0, 1]` and so on) is checked by [`RuleSet::new`],
-//! [`EnergySet::new`], [`RuleSet::with_energy`], [`ConversionSet::new`] and
-//! [`RuleSet::with_conversions`] in the core, so the two cannot drift apart. The one shape
-//! check made here on the new table is that each `[energy]` array has one entry per colour,
-//! which is reported with the core's own error.
+//! [`EnergySet::new`], [`RuleSet::with_energy`], [`ConversionSet::new`],
+//! [`RuleSet::with_conversions`] and [`RuleSet::with_adaptation`] in the core, so the two
+//! cannot drift apart. The one shape check made here on the `[energy]` table is that each
+//! array has one entry per colour, which is reported with the core's own error.
 //!
 //! # Example
 //!
@@ -54,14 +56,14 @@ use std::io::{self, Read as _, Write as _};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use gameofme_sim::{Conversion, ConversionSet, EnergySet, Params, RuleSet, SimError};
+use gameofme_sim::{Adaptation, Conversion, ConversionSet, EnergySet, Params, RuleSet, SimError};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde::de::value::MapAccessDeserializer;
 
 /// The newest value of the `format` key this crate reads. Every version from 1 up to it is
 /// read. It is not the version [`to_toml`] writes: that is [`format_of`] the rule set.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 /// The oldest value of the `format` key this crate reads.
 const OLDEST_FORMAT_VERSION: u32 = 1;
@@ -73,22 +75,29 @@ const CONVERSION_FORMAT_VERSION: u32 = 2;
 /// conversion rule.
 const ENERGY_FORMAT_VERSION: u32 = 3;
 
+/// The first format version that has the `[adaptation]` table.
+const ADAPTATION_FORMAT_VERSION: u32 = 4;
+
 /// The optional top-level tables, each with the first format version that has it.
 ///
 /// [`parse`] looks for them in this order, before the strict pass, so a file that uses one
 /// under an older `format` is told about the version and not about anything inside the table.
-const VERSIONED_TABLES: [(&str, u32); 2] = [
+const VERSIONED_TABLES: [(&str, u32); 3] = [
     ("conversion", CONVERSION_FORMAT_VERSION),
     ("energy", ENERGY_FORMAT_VERSION),
+    ("adaptation", ADAPTATION_FORMAT_VERSION),
 ];
 
 /// The version [`to_toml`] writes for this rule set: the lowest one that can express it.
 ///
-/// It is 3 for a rule set with an energy table (with or without conversions), 2 for one
-/// with conversions and no energy table, and 1 for one with neither, so such a file stays
-/// readable by a build that knows only format 1.
+/// It is 4 for a rule set with an adaptation, whatever else it has. Without one it is 3 for
+/// a rule set with an energy table (with or without conversions), 2 for one with conversions
+/// and no energy table, and 1 for one with neither, so such a file stays readable by a build
+/// that knows only format 1.
 pub fn format_of(rules: &RuleSet) -> u32 {
-    if rules.energy().is_some() {
+    if rules.adaptation().is_some() {
+        ADAPTATION_FORMAT_VERSION
+    } else if rules.energy().is_some() {
         ENERGY_FORMAT_VERSION
     } else if rules.conversions().is_some() {
         CONVERSION_FORMAT_VERSION
@@ -115,8 +124,8 @@ pub struct RuleFile {
     pub name: String,
     /// The `description` key; empty when the file has none.
     pub description: String,
-    /// The matrix, the parameters, and the conversions and the energy table if the file has
-    /// them, already validated by the core.
+    /// The matrix, the parameters, and the conversions, the energy table and the adaptation
+    /// if the file has them, already validated by the core.
     pub rules: RuleSet,
 }
 
@@ -245,6 +254,20 @@ impl fmt::Display for RuleFileError {
                 SimError::InvalidEnergyLength { .. }
                 | SimError::InvalidEnergyValue { .. }
                 | SimError::StarveColourOutOfRange { .. } => write!(f, "[energy]: {error}"),
+                // The core names the ends of the band; the file has them in one array.
+                SimError::InvalidAdaptation { field: "low", .. } => write!(
+                    f,
+                    "[adaptation]: {error} (low is the first number of `clustered_fraction`)"
+                ),
+                SimError::InvalidAdaptation { field: "high", .. } => write!(
+                    f,
+                    "[adaptation]: {error} (high is the second number of `clustered_fraction`)"
+                ),
+                SimError::InvalidAdaptation { .. } => write!(f, "[adaptation]: {error}"),
+                SimError::EmptyAdaptationBand { .. } => write!(
+                    f,
+                    "[adaptation]: {error} (`clustered_fraction` is written [low, high])"
+                ),
                 other => write!(f, "{other}"),
             },
         }
@@ -376,6 +399,8 @@ struct Raw {
     conversion: Option<TableOnly<RawConversion>>,
     /// Only in a file of format 3 or later; [`Probe`] has refused it in an older one.
     energy: Option<TableOnly<RawEnergy>>,
+    /// Only in a file of format 4 or later; [`Probe`] has refused it in an older one.
+    adaptation: Option<TableOnly<RawAdaptation>>,
 }
 
 /// All six are required: a rule file has no hidden defaults.
@@ -423,12 +448,70 @@ struct RawEnergy {
     starve_to: Vec<usize>,
 }
 
+/// All five keys are required.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAdaptation {
+    clustered_fraction: Band,
+    every: u32,
+    integral_gain: f32,
+    proportional_gain: f32,
+    bias_limit: f32,
+}
+
+/// The two ends of a band, written `[low, high]`: an array of exactly two numbers.
+///
+/// Read by hand so that an array of another length is refused with a message that says what
+/// the two numbers are. Whether they are in order is the core's to check.
+struct Band {
+    low: f32,
+    high: f32,
+}
+
+impl<'de> Deserialize<'de> for Band {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Band;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an array of two numbers, [low, high]")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut ends = [0.0; 2];
+                for (len, end) in ends.iter_mut().enumerate() {
+                    *end = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(len, &self))?;
+                }
+                let mut len = ends.len();
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    len += 1;
+                }
+                if len > ends.len() {
+                    return Err(serde::de::Error::invalid_length(len, &self));
+                }
+                let [low, high] = ends;
+                Ok(Band { low, high })
+            }
+        }
+
+        deserializer.deserialize_seq(Visitor)
+    }
+}
+
 /// A value that must be written as a table with named keys.
 ///
 /// A derived struct also reads from an array, taking the entries as its fields in order, so
 /// `[1, 2, 1, 0.2]` would load as a conversion rule. Which entry is `by` and which is `from`
 /// is not something a reader of the file can see, so an array is refused here. The same goes
-/// for an `[energy]` table written as an array of three arrays.
+/// for an `[energy]` table written as an array of three arrays, and for an `[adaptation]`
+/// table written as an array of its values.
 struct TableOnly<T>(T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for TableOnly<T> {
@@ -462,22 +545,24 @@ fn syntax(error: toml::de::Error) -> RuleFileError {
 ///
 /// The checks run in this order and the first failure is returned: TOML syntax and the
 /// `format` key, the format version (1 to [`FORMAT_VERSION`]), a `[conversion]` table in a
-/// format 1 file and then an `[energy]` table in a format 1 or 2 file, the remaining keys
-/// and their types, a `gain` key in a conversion rule of a format 2 file, the number of
+/// format 1 file, then an `[energy]` table in a format 1 or 2 file and then an
+/// `[adaptation]` table in a format 1 to 3 file, the remaining keys and their types (a band
+/// that is not two numbers is a type error), a `gain` key in a conversion rule of a format 2 file, the number of
 /// matrix rows (1 to 256, one per colour), the matrix being square, the weights and
 /// parameters in the order of [`RuleSet::new`], then the energy table (each of `initial`,
 /// `drain` and `starve_to` having one entry per colour, then the order of
 /// [`EnergySet::new`] and of [`RuleSet::with_energy`]), then the conversions in the order of
-/// [`ConversionSet::new`] followed by that of [`RuleSet::with_conversions`].
+/// [`ConversionSet::new`] followed by that of [`RuleSet::with_conversions`], then the
+/// adaptation in the order of [`Adaptation::validate`].
 ///
-/// A file need not have the tables its format allows: a format 2 or 3 file without
-/// `[conversion]` and `[energy]` gives the same value as the format 1 file with the same
+/// A file need not have the tables its format allows: a format 2, 3 or 4 file without
+/// `[conversion]`, `[energy]` and `[adaptation]` gives the same value as the format 1 file with the same
 /// keys. A `gain` that is left out is `0.0`. A gain other than `0.0` in a file without an
 /// `[energy]` table is refused by the core.
 ///
 /// A number written as an integer is accepted wherever a number is expected. Numbers are read
-/// as `f64` and narrowed to `f32`. The colours of a conversion rule and the entries of
-/// `starve_to` must be integers.
+/// as `f64` and narrowed to `f32`. The colours of a conversion rule, the entries of
+/// `starve_to` and the `every` of an adaptation must be integers.
 pub fn parse(text: &str) -> Result<RuleFile, RuleFileError> {
     let probe: Probe = toml::from_str(text).map_err(syntax)?;
     if !(OLDEST_FORMAT_VERSION..=FORMAT_VERSION).contains(&probe.format) {
@@ -578,6 +663,16 @@ pub fn parse(text: &str) -> Result<RuleFile, RuleFileError> {
         let set = ConversionSet::new(conversion.radius, list)?;
         rules = rules.with_conversions(Some(set))?;
     }
+    if let Some(TableOnly(adaptation)) = raw.adaptation {
+        rules = rules.with_adaptation(Some(Adaptation {
+            low: adaptation.clustered_fraction.low,
+            high: adaptation.clustered_fraction.high,
+            every: adaptation.every,
+            integral_gain: adaptation.integral_gain,
+            proportional_gain: adaptation.proportional_gain,
+            bias_limit: adaptation.bias_limit,
+        }))?;
+    }
     Ok(RuleFile {
         name: raw.name,
         description: raw.description,
@@ -651,13 +746,15 @@ fn string(text: &str) -> String {
 /// Writes a rule file in the layout of `rules/sample.toml`: one matrix row per line, with the
 /// entries right-aligned, and all six parameters. A rule set with conversions is followed by
 /// the `[conversion]` table: the radius, then one rule per line in the order of the set. A
-/// rule set with an energy table ends with the `[energy]` table, one array per line, and
+/// rule set with an energy table then has the `[energy]` table, one array per line, and
 /// every one of its conversion rules carries its `gain`; without an energy table no rule
-/// does (the core allows only `0.0` there, which is what a missing key reads as).
+/// does (the core allows only `0.0` there, which is what a missing key reads as). A rule set
+/// with an adaptation ends with the `[adaptation]` table, all five keys written.
 ///
 /// The `format` key is [`format_of`] the rule set, the lowest version that can express it: a
-/// rule set without conversions or energy is written as format 1, and one with conversions
-/// only as format 2, both byte for byte as before format 3 existed.
+/// rule set without conversions, energy or adaptation is written as format 1, one with
+/// conversions only as format 2 and one with energy but no adaptation as format 3, each byte
+/// for byte as before the later formats existed.
 ///
 /// `parse(&to_toml(&file))` gives back `file`, bit for bit, and `to_toml` of that gives back
 /// the same text.
@@ -750,6 +847,29 @@ pub fn to_toml(file: &RuleFile) -> String {
             let _ = writeln!(out, "{key} = [{}]", entries.join(", "));
         }
     }
+    if let Some(adaptation) = rules.adaptation() {
+        out.push_str(
+            "\n\
+             # Holds the share of clustered particles between the two ends of `clustered_fraction` by\n\
+             # adding one bias to every weight while running. `every` is in steps; `integral_gain` is\n\
+             # bias per second and per unit of error, `proportional_gain` bias per unit of error.\n\
+             [adaptation]\n",
+        );
+        let _ = writeln!(
+            out,
+            "clustered_fraction = [{}, {}]",
+            number(adaptation.low),
+            number(adaptation.high)
+        );
+        let _ = writeln!(out, "every = {}", adaptation.every);
+        for (key, value) in [
+            ("integral_gain", adaptation.integral_gain),
+            ("proportional_gain", adaptation.proportional_gain),
+            ("bias_limit", adaptation.bias_limit),
+        ] {
+            let _ = writeln!(out, "{key} = {}", number(value));
+        }
+    }
     out
 }
 
@@ -818,9 +938,10 @@ fn numbered_file_name(base: &str, number: u32) -> String {
 /// must be from 1 to 999; anything else is [`io::ErrorKind::InvalidInput`]. `NNN` is `number`
 /// with leading zeros.
 ///
-/// The text is [`to_toml`]'s, so it carries the conversions and the energy table of `rules`
-/// and its format is [`format_of`] them. Two checks are made before it is returned, so that whatever is returned can
-/// be saved without loss and loaded again:
+/// The text is [`to_toml`]'s, so it carries the conversions, the energy table and the
+/// adaptation of `rules` and its format is [`format_of`] them. The weights are those of
+/// `rules`. Two checks are made before it is returned, so that whatever is returned can be
+/// saved without loss and loaded again:
 ///
 /// - Text longer than [`MAX_FILE_BYTES`], which [`load`] would refuse as a file, is an
 ///   [`io::ErrorKind::FileTooLarge`] error that gives both sizes. Only a rule set with tens
@@ -877,7 +998,8 @@ pub fn render_numbered(
 }
 
 /// Whether two rule files are the same bit for bit: `==` on a weight, a parameter, a contact
-/// radius, a probability, a gain or an energy value would call `0.0` and `-0.0` equal.
+/// radius, a probability, a gain, an energy value or an adaptation value would call `0.0`
+/// and `-0.0` equal.
 fn same_file(a: &RuleFile, b: &RuleFile) -> bool {
     // The colours of every rule, and the radius, probabilities and gains as bits.
     let conversions = |rules: &RuleSet| {
@@ -909,6 +1031,19 @@ fn same_file(a: &RuleFile, b: &RuleFile) -> bool {
             )
         })
     };
+    // The six fields of the adaptation, the five floats as bits.
+    let adaptation = |rules: &RuleSet| {
+        rules.adaptation().map(|a| {
+            let floats = [
+                a.low,
+                a.high,
+                a.integral_gain,
+                a.proportional_gain,
+                a.bias_limit,
+            ];
+            (floats.map(f32::to_bits), a.every)
+        })
+    };
     let bits = |rules: &RuleSet| -> Vec<u32> {
         let params = rules.params();
         rules
@@ -932,6 +1067,7 @@ fn same_file(a: &RuleFile, b: &RuleFile) -> bool {
         && bits(&a.rules) == bits(&b.rules)
         && conversions(&a.rules) == conversions(&b.rules)
         && energy(&a.rules) == energy(&b.rules)
+        && adaptation(&a.rules) == adaptation(&b.rules)
 }
 
 /// Writes `rules` to the first free `dir/<base>-NNN.toml`, NNN from 001 to 999, and returns

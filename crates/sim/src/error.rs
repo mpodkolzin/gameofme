@@ -162,6 +162,22 @@ pub enum SimError {
         /// The rule set's colour count.
         colours: usize,
     },
+    /// A value of an adaptation is out of its range, not finite or subnormal. `field` is the
+    /// name of the [`Adaptation`](crate::Adaptation) field, or `"bias"` for the argument of
+    /// [`RuleSet::adapted`](crate::RuleSet::adapted).
+    InvalidAdaptation {
+        /// Which value was rejected.
+        field: &'static str,
+        /// The rejected value, widened from the field's own type.
+        value: f64,
+    },
+    /// Each end of an adaptation's band is valid on its own, but `low < high` does not hold.
+    EmptyAdaptationBand {
+        /// The lower end.
+        low: f32,
+        /// The upper end.
+        high: f32,
+    },
 }
 
 impl fmt::Display for SimError {
@@ -296,6 +312,28 @@ impl fmt::Display for SimError {
                 "energy starve_to of colour {colour} is {value}; with {colours} colours it \
                  must be below {colours} (colours count from 0)"
             ),
+            SimError::InvalidAdaptation { field, value } => {
+                let required = match *field {
+                    "low" | "high" => "in [0, 1] and not subnormal",
+                    "every" => "at least 1",
+                    "bias_limit" => "in [0, 2] and not subnormal",
+                    "bias" => "in [-2, 2]",
+                    _ => "finite, not negative and not subnormal",
+                };
+                if *field == "every" {
+                    // A whole number, and a rule file refuses it written as 0.0.
+                    return write!(f, "adaptation {field} is {value:.0}; it must be {required}");
+                }
+                // Every float field is an `f32`. Printed as one, 1.1 reads as 1.1 and not as
+                // 1.100000023841858.
+                let value = *value as f32;
+                write!(f, "adaptation {field} is {value:?}; it must be {required}")
+            }
+            SimError::EmptyAdaptationBand { low, high } => write!(
+                f,
+                "adaptation band is empty: low is {low:?} and high is {high:?}; low < high is \
+                 required"
+            ),
         }
     }
 }
@@ -307,7 +345,7 @@ mod tests {
     use super::*;
 
     /// One value of every variant, with payloads that are easy to find in a message.
-    fn all() -> [SimError; 22] {
+    fn all() -> [SimError; 24] {
         [
             SimError::InvalidWorld {
                 field: "width",
@@ -383,6 +421,14 @@ mod tests {
                 value: 301,
                 colours: 7,
             },
+            SimError::InvalidAdaptation {
+                field: "integral_gain",
+                value: -5.375,
+            },
+            SimError::EmptyAdaptationBand {
+                low: 0.875,
+                high: 0.375,
+            },
         ]
     }
 
@@ -399,7 +445,7 @@ mod tests {
 
     #[test]
     fn every_message_contains_its_payload() {
-        let expected: [&[&str]; 22] = [
+        let expected: [&[&str]; 24] = [
             &["width", "-3.5"],
             &["friction", "-7.25"],
             &["r_repel", "61.5", "r_peak", "52.5", "r_attract", "43.5"],
@@ -422,6 +468,8 @@ mod tests {
             &["energy", "starve_to", "19", "21"],
             &["energy", "drain", "colour 23", "-4.375"],
             &["energy", "starve_to", "colour 24", "301", "7 colours"],
+            &["adaptation", "integral_gain", "-5.375"],
+            &["adaptation", "low", "0.875", "high", "0.375"],
         ];
         for (error, parts) in all().iter().zip(expected) {
             let message = error.to_string();
@@ -574,6 +622,52 @@ mod tests {
                 assert!(!message.contains(other), "{message:?} names {other}");
             }
         }
+    }
+
+    #[test]
+    fn adaptation_messages_match_the_documented_wording() {
+        for (field, value, expected) in [
+            (
+                "low",
+                f64::NAN,
+                "is NaN; it must be in [0, 1] and not subnormal",
+            ),
+            (
+                "high",
+                f64::from(1.1_f32),
+                "is 1.1; it must be in [0, 1] and not subnormal",
+            ),
+            ("every", 0.0, "is 0; it must be at least 1"),
+            (
+                "integral_gain",
+                f64::from(f32::from_bits(1)),
+                "is 1e-45; it must be finite, not negative and not subnormal",
+            ),
+            (
+                "proportional_gain",
+                f64::INFINITY,
+                "is inf; it must be finite, not negative and not subnormal",
+            ),
+            (
+                "bias_limit",
+                2.5,
+                "is 2.5; it must be in [0, 2] and not subnormal",
+            ),
+            ("bias", -2.5, "is -2.5; it must be in [-2, 2]"),
+        ] {
+            assert_eq!(
+                SimError::InvalidAdaptation { field, value }.to_string(),
+                format!("adaptation {field} {expected}")
+            );
+        }
+        let band = SimError::EmptyAdaptationBand {
+            low: 0.6,
+            high: 0.4,
+        };
+        assert_eq!(
+            band.to_string(),
+            "adaptation band is empty: low is 0.6 and high is 0.4; low < high is required"
+        );
     }
 
     #[test]

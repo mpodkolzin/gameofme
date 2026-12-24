@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Rng, SimError};
+use crate::adaptation::MAX_BIAS;
+use crate::{Adaptation, Rng, SimError};
 
 /// The parameters shared by every colour pair.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -222,7 +223,7 @@ struct IndexedConversions {
 }
 
 /// The rule of a [`Params`] value: finite, not negative, and zero or a normal number.
-fn is_valid_value(value: f32) -> bool {
+pub(crate) fn is_valid_value(value: f32) -> bool {
     value.is_finite() && value >= 0.0 && (value == 0.0 || value.is_normal())
 }
 
@@ -315,8 +316,8 @@ impl EnergySet {
     }
 }
 
-/// An interaction matrix with its parameters and, optionally, conversion rules and energy
-/// rules. A `RuleSet` that exists is valid: the fields are private and every constructor validates.
+/// An interaction matrix with its parameters and, optionally, conversion rules, energy rules
+/// and an adaptation. A `RuleSet` that exists is valid: the fields are private and every constructor validates.
 ///
 /// Every way of building one ends in the private `validated`, and the `with_*` methods copy
 /// the parts they do not replace with struct-update syntax. A field added later is therefore
@@ -329,13 +330,14 @@ pub struct RuleSet {
     conversions: Option<Box<IndexedConversions>>,
     /// Boxed for the same reason as the conversions: one word when absent.
     energy: Option<Box<EnergySet>>,
+    adaptation: Option<Adaptation>,
 }
 
 impl RuleSet {
     /// The largest colour count, set by particle colours being `u8` indices.
     pub const MAX_COLOURS: usize = 256;
 
-    /// Builds a rule set from a row-major matrix, without conversions and without energy.
+    /// Builds a rule set from a row-major matrix, without conversions, energy or adaptation.
     ///
     /// Requires `1 <= colours <= 256`, `matrix.len() == colours * colours`, every weight
     /// finite and in `[-1, 1]`, and valid `params`.
@@ -350,6 +352,7 @@ impl RuleSet {
             params,
             conversions: None,
             energy: None,
+            adaptation: None,
         }
         .validated()
     }
@@ -363,13 +366,15 @@ impl RuleSet {
     /// `r_attract` ([`SimError::InvalidContactRadius`] with `r_attract: Some(..)`). The
     /// search is prepared with `r_attract`, so a larger contact radius could not be honoured.
     ///
-    /// The energy checks come last. With an energy table: its length against the colour
+    /// Then the energy checks. With an energy table: its length against the colour
     /// count ([`SimError::InvalidEnergyLength`] with the field `"initial"`; the three arrays
     /// have one length), then each `starve_to` in colour order against the colour count
     /// ([`SimError::StarveColourOutOfRange`]). Without one: the first conversion rule, in
     /// list order, whose gain is not `+0.0` by its bits ([`SimError::GainWithoutEnergy`]),
     /// so `-0.0` is refused too and a rule file with a gain and a forgotten table cannot
     /// run as if the gain were not there.
+    ///
+    /// The adaptation comes last, in the order of [`Adaptation::validate`].
     fn validated(mut self) -> Result<RuleSet, SimError> {
         let colours = self.colours;
         if !(1..=Self::MAX_COLOURS).contains(&colours) {
@@ -444,11 +449,14 @@ impl RuleSet {
                 }
             }
         }
+        if let Some(adaptation) = &self.adaptation {
+            adaptation.validate()?;
+        }
         Ok(self)
     }
 
-    /// A copy with the matrix replaced and every other part kept, conversions and energy
-    /// included.
+    /// A copy with the matrix replaced and every other part kept, conversions, energy and
+    /// adaptation included.
     /// The colour count is kept, so `matrix` must hold `colours() * colours()` weights.
     ///
     /// Fails as [`RuleSet::new`] would for this matrix.
@@ -460,8 +468,8 @@ impl RuleSet {
         .validated()
     }
 
-    /// A copy with the parameters replaced and every other part kept, conversions and energy
-    /// included.
+    /// A copy with the parameters replaced and every other part kept, conversions, energy
+    /// and adaptation included.
     ///
     /// Fails as [`RuleSet::new`] would for these parameters, and with
     /// [`SimError::InvalidContactRadius`] when the new `r_attract` is below the contact
@@ -474,8 +482,8 @@ impl RuleSet {
         .validated()
     }
 
-    /// A copy with the conversions replaced and every other part kept, energy included.
-    /// `None` removes them.
+    /// A copy with the conversions replaced and every other part kept, energy and
+    /// adaptation included. `None` removes them.
     ///
     /// Fails with [`SimError::ConversionColourOutOfRange`] for the first rule, in list
     /// order, that names a colour not below `colours()` (`by`, then `from`, then `to`),
@@ -502,7 +510,7 @@ impl RuleSet {
     }
 
     /// A copy with the energy rules replaced and every other part kept, conversions
-    /// included. `None` removes them.
+    /// and adaptation included. `None` removes them.
     ///
     /// Fails with [`SimError::InvalidEnergyLength`] when the arrays do not have `colours()`
     /// entries, otherwise with [`SimError::StarveColourOutOfRange`] for the first
@@ -517,7 +525,55 @@ impl RuleSet {
         .validated()
     }
 
-    /// Builds a rule set with random weights, without conversions and without energy, drawn
+    /// A copy with the adaptation replaced and every other part kept. `None` removes it.
+    ///
+    /// Fails as [`Adaptation::validate`] would.
+    pub fn with_adaptation(&self, adaptation: Option<Adaptation>) -> Result<RuleSet, SimError> {
+        RuleSet {
+            adaptation,
+            ..self.clone()
+        }
+        .validated()
+    }
+
+    /// The rule set a run is using at this bias: `bias` added to every weight and the sum
+    /// clamped to `[-1, 1]`, no adaptation, and every other part kept. The bias of a run is
+    /// always relative to the authored weights, so call this on the authored rule set.
+    ///
+    /// The bias must be finite and in `[-2, 2]`; otherwise this fails with
+    /// [`SimError::InvalidAdaptation`] and the field `"bias"`. The `bias_limit` of the
+    /// adaptation is not consulted, and the rule set need not have one.
+    pub fn adapted(&self, bias: f32) -> Result<RuleSet, SimError> {
+        // `contains` is false for NaN.
+        if !(-MAX_BIAS..=MAX_BIAS).contains(&bias) {
+            return Err(SimError::InvalidAdaptation {
+                field: "bias",
+                value: f64::from(bias),
+            });
+        }
+        RuleSet {
+            matrix: self.matrix.iter().map(|&w| biased(w, bias)).collect(),
+            adaptation: None,
+            ..self.clone()
+        }
+        .validated()
+    }
+
+    /// Rewrites the weights of this rule set, in place, to those of `authored` at this bias.
+    /// On a rule set made by `authored.adapted(..)` the result equals `authored.adapted(bias)`
+    /// without building a new one.
+    ///
+    /// The bias must be finite, and both rule sets must have the same colour count. The
+    /// clamp keeps every weight valid, so nothing is checked again.
+    pub(crate) fn rebias(&mut self, authored: &RuleSet, bias: f32) {
+        debug_assert!(bias.is_finite());
+        debug_assert_eq!(self.matrix.len(), authored.matrix.len());
+        for (weight, &base) in self.matrix.iter_mut().zip(&authored.matrix) {
+            *weight = biased(base, bias);
+        }
+    }
+
+    /// Builds a rule set with random weights, without conversions, energy or adaptation, drawn
     /// in row-major order as
     /// `next_f32() * 2.0 - 1.0`. Nothing is drawn if `colours` or `params` is invalid.
     pub fn random(colours: usize, params: Params, rng: &mut Rng) -> Result<RuleSet, SimError> {
@@ -555,6 +611,11 @@ impl RuleSet {
     /// The energy rules, or `None` when the rule set has none.
     pub fn energy(&self) -> Option<&EnergySet> {
         self.energy.as_deref()
+    }
+
+    /// The adaptation, or `None` when the rule set has none.
+    pub fn adaptation(&self) -> Option<&Adaptation> {
+        self.adaptation.as_ref()
     }
 
     /// The colours whose populations the rules act on, ascending and without repeats: those
@@ -642,6 +703,15 @@ impl RuleSet {
         let start = subject as usize * self.colours;
         &self.matrix[start..start + self.colours]
     }
+}
+
+/// An authored weight under a bias. The only place this formula lives.
+///
+/// A weight of `-0.0` under a bias of `0.0` becomes `0.0`. That cannot reach the particles:
+/// a force sum starts at `+0.0` and so is never `-0.0`, and adding a zero of either sign to
+/// it changes no bit.
+fn biased(weight: f32, bias: f32) -> f32 {
+    (weight + bias).clamp(-1.0, 1.0)
 }
 
 /// Signed force magnitude at distance `d`. Positive pulls the subject toward the other
@@ -2658,5 +2728,188 @@ mod tests {
             alone.with_energy(None).unwrap().participating_colours(),
             vec![0, 1, 2, 3, 4]
         );
+    }
+
+    fn hold() -> Adaptation {
+        Adaptation {
+            low: 0.4,
+            high: 0.6,
+            every: 20,
+            integral_gain: 0.06,
+            proportional_gain: 0.1,
+            bias_limit: 2.0,
+        }
+    }
+
+    /// Three colours with conversions, energy and an adaptation.
+    fn full() -> RuleSet {
+        let fed = ConversionSet::new(20.0, vec![gaining(0, 1, 0, 1.5)]).unwrap();
+        plain(3)
+            .with_energy(Some(chain()))
+            .unwrap()
+            .with_conversions(Some(fed))
+            .unwrap()
+            .with_adaptation(Some(hold()))
+            .unwrap()
+    }
+
+    #[test]
+    fn new_and_random_have_no_adaptation() {
+        assert_eq!(plain(2).adaptation(), None);
+        let drawn = RuleSet::random(6, Params::default(), &mut Rng::new(3)).unwrap();
+        assert_eq!(drawn.adaptation(), None);
+    }
+
+    #[test]
+    fn with_adaptation_stores_it_and_none_clears_it() {
+        let base = plain(3);
+        let with = base.with_adaptation(Some(hold())).unwrap();
+        assert_eq!(with.adaptation(), Some(&hold()));
+        assert_ne!(with, base);
+        assert_eq!(base.adaptation(), None);
+        assert_eq!(with.with_adaptation(None).unwrap(), base);
+
+        // The other parts stay.
+        let bare = full().with_adaptation(None).unwrap();
+        assert_eq!(bare.adaptation(), None);
+        assert_eq!(bare.energy(), full().energy());
+        assert_eq!(bare.conversions(), full().conversions());
+        assert_eq!(bare.with_adaptation(Some(hold())).unwrap(), full());
+    }
+
+    #[test]
+    fn every_other_with_method_keeps_the_adaptation() {
+        let base = full();
+        let unfed = ConversionSet::new(20.0, vec![gaining(0, 1, 0, 0.0)]).unwrap();
+        let params = Params {
+            friction: 3.5,
+            ..Params::default()
+        };
+        let no_conversions = base.with_conversions(None).unwrap();
+        for changed in [
+            base.with_matrix(vec![0.25; 9]).unwrap(),
+            base.with_params(params).unwrap(),
+            base.with_conversions(Some(unfed)).unwrap(),
+            base.with_energy(Some(
+                EnergySet::new(vec![9.0; 3], vec![0.25; 3], vec![1, 2, 0]).unwrap(),
+            ))
+            .unwrap(),
+            no_conversions.with_energy(None).unwrap(),
+            no_conversions,
+        ] {
+            assert_ne!(changed, base);
+            assert_eq!(changed.adaptation(), Some(&hold()));
+        }
+    }
+
+    #[test]
+    fn a_bad_adaptation_is_refused_and_is_checked_last() {
+        let bad = Adaptation { every: 0, ..hold() };
+        let expected = SimError::InvalidAdaptation {
+            field: "every",
+            value: 0.0,
+        };
+        assert_eq!(full().with_adaptation(Some(bad)), Err(expected.clone()));
+        let empty = Adaptation { low: 0.6, ..hold() };
+        assert_eq!(
+            full().with_adaptation(Some(empty)),
+            Err(SimError::EmptyAdaptationBand {
+                low: 0.6,
+                high: 0.6
+            })
+        );
+
+        // The last of the older checks, a gain without an energy table, still comes first.
+        // No public method can bring the two faults together, so build the value directly.
+        let both = RuleSet {
+            energy: None,
+            adaptation: Some(bad),
+            ..full()
+        };
+        assert_eq!(
+            both.clone().validated(),
+            Err(SimError::GainWithoutEnergy {
+                rule: 0,
+                value: 1.5
+            })
+        );
+        // So does the last check of an energy table.
+        let far = EnergySet::new(vec![1.0; 3], vec![1.0; 3], vec![0, 0, 9]).unwrap();
+        let starve = RuleSet {
+            energy: Some(Box::new(far)),
+            ..both.clone()
+        };
+        assert_eq!(
+            starve.validated(),
+            Err(SimError::StarveColourOutOfRange {
+                colour: 2,
+                value: 9,
+                colours: 3
+            })
+        );
+        // With the energy mended, the adaptation is reported.
+        let mended = RuleSet {
+            energy: Some(Box::new(chain())),
+            ..both
+        };
+        assert_eq!(mended.validated(), Err(expected));
+    }
+
+    #[test]
+    fn adapted_at_zero_drops_the_adaptation_and_keeps_everything_else() {
+        let authored = full().with_matrix(ramp()).unwrap();
+        let expected = authored.with_adaptation(None).unwrap();
+        // Equality covers the conversions with their table, the energy and the parameters.
+        assert_eq!(authored.adapted(0.0).unwrap(), expected);
+        assert_eq!(authored.adapted(-0.0).unwrap(), expected);
+        // The original is untouched.
+        assert_eq!(authored.adaptation(), Some(&hold()));
+        assert_eq!(authored.matrix(), ramp());
+        // A rule set without an adaptation is accepted too.
+        assert_eq!(expected.adapted(0.0).unwrap(), expected);
+    }
+
+    #[test]
+    fn adapted_adds_the_bias_and_clamps_each_weight() {
+        let authored = full().with_matrix(ramp()).unwrap();
+        let expect = |bias: f32, matrix: [f32; 9]| {
+            let adapted = authored.adapted(bias).unwrap();
+            let expected = authored
+                .with_matrix(matrix.to_vec())
+                .unwrap()
+                .with_adaptation(None)
+                .unwrap();
+            assert_eq!(adapted, expected, "bias {bias}");
+        };
+        expect(0.5, [-0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
+        expect(-0.5, [-1.0, -1.0, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5]);
+        expect(2.0, [1.0; 9]);
+        expect(-2.0, [-1.0; 9]);
+    }
+
+    #[test]
+    fn adapted_refuses_a_bias_outside_its_range() {
+        for bad in [
+            2.0_f32.next_up(),
+            (-2.0_f32).next_down(),
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let result = full().adapted(bad);
+            assert!(
+                matches!(
+                    result,
+                    Err(SimError::InvalidAdaptation { field: "bias", value })
+                        if value.to_bits() == f64::from(bad).to_bits()
+                ),
+                "bias {bad:e}: {result:?}"
+            );
+        }
+    }
+
+    /// Nine weights from -1 to 1 in steps of 0.25.
+    fn ramp() -> Vec<f32> {
+        (-4..=4i8).map(|n| f32::from(n) / 4.0).collect()
     }
 }

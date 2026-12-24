@@ -1,9 +1,10 @@
 # Rule files
 
 A rule file is one rule set: an interaction matrix and the six shared parameters, with a name
-and a description, and optionally a table of conversions (colour changes on contact; see
-"Conversions") and a table of energy rules (a particle runs out of energy and changes
-colour; see "Energy"). Files are TOML. They are read and written by `crates/rules`
+and a description. It may also have a table of conversions (colour changes on contact; see
+"Conversions"), a table of energy rules (a particle runs out of energy and changes colour; see
+"Energy") and a table of adaptation (a controller that shifts the weights while the simulation
+runs; see "Adaptation"). Files are TOML. They are read and written by `crates/rules`
 (`gameofme_rules::load`, `parse` and `to_toml`).
 
 This directory is also the rule library, and [`LIBRARY.md`](LIBRARY.md) is its index: one
@@ -23,8 +24,9 @@ and `NNN` is the first number from `001` to `999` not already taken for that bas
 never overwrites a file. A save whose text is larger than the load limit of 4 MiB (4,194,304
 bytes, `gameofme_rules::MAX_FILE_BYTES`) is refused by `render_numbered` and `save_numbered` and
 nothing is written, since the file could not be loaded again; only a rule set with tens of
-thousands of conversion rules is that long. A save carries the conversions and the energy
-table of the rule set, never the state of a run (no positions, colours or energies). The file's `name` key equals its file name without
+thousands of conversion rules is that long. A save carries the conversions, the energy
+table and the adaptation of the rule set, never the state of a run (no positions, colours,
+energies or adapted weights). The file's `name` key equals its file name without
 `.toml` (`saved-rules/herds-001.toml` has `name = "herds-001"`). It is an ordinary rule file:
 load it with `--rules`, or give it to the runner. `gameofme_rules::load_dir` lists the rule
 files of a directory, which is how the app reads this library.
@@ -64,7 +66,7 @@ max_speed = 200.0
 
 | Key | Required | Type | Meaning |
 |---|---|---|---|
-| `format` | yes | integer | The format version, `1`, `2` or `3`; see "Format version". |
+| `format` | yes | integer | The format version, from `1` to `4`; see "Format version". |
 | `name` | yes | string | A short name for the rule set. |
 | `description` | no | string | Free text. Empty when left out. |
 | `matrix` | yes | array of arrays of numbers | The interaction weights; see below. |
@@ -87,15 +89,22 @@ max_speed = 200.0
 | `energy.initial` | yes, in the table | array of numbers | Per colour: the energy a particle has when it becomes that colour. |
 | `energy.drain` | yes, in the table | array of numbers | Per colour: the energy a particle of that colour loses per second. `0` means it never starves. |
 | `energy.starve_to` | yes, in the table | array of integers | Per colour: the colour a particle of that colour becomes when its energy runs out. |
+| `[adaptation]` | no | table | A controller that shifts all weights to hold a clustering target; see "Adaptation". Needs `format = 4`. |
+| `adaptation.clustered_fraction` | yes, in the table | array of two numbers | The band to hold, `[low, high]`: the share of particles that are in a cluster. |
+| `adaptation.every` | yes, in the table | integer | Steps between two readings, at least 1. |
+| `adaptation.integral_gain` | yes, in the table | number | Bias added per second, per unit of error. |
+| `adaptation.proportional_gain` | yes, in the table | number | Bias per unit of error. |
+| `adaptation.bias_limit` | yes, in the table | number | The bias stays between minus this and plus this. In `[0, 2]`. |
 
 Any other key or table is an error, so a typo such as `frictoin` is reported and not ignored.
 There are no defaults for the parameters, for the contact radius, for the four required keys
-of a conversion rule or for the three arrays of `[energy]`. The one key with a default is
+of a conversion rule, for the three arrays of `[energy]` or for the five keys of
+`[adaptation]`. The one key with a default is
 `gain`, which is `0` when left out.
 
-A number may be written as an integer (`2` for `2.0`). The colours of a conversion rule and
-the entries of `starve_to` are the other way round: they must be integers, and `1.0` is a
-type error.
+A number may be written as an integer (`2` for `2.0`). The colours of a conversion rule,
+the entries of `starve_to` and `adaptation.every` are the other way round: they must be
+integers, and `1.0` is a type error.
 
 ## How numbers are read
 
@@ -240,9 +249,61 @@ grass; grass becomes prey after a while; prey never starves.
 - The table has no effect on which conversions happen: those are decided as described under
   "Conversions", and never read the energy.
 
-Written out by the code, each array is one line, the `[energy]` table comes last, and every
-conversion rule has its `gain`, `gain = 0.0` included. A rule set without an energy table is
-written without any `gain`.
+Written out by the code, each array is one line, the `[energy]` table comes after
+`[conversion]`, and every conversion rule has its `gain`, `gain = 0.0` included. A rule set
+without an energy table is written without any `gain`.
+
+## Adaptation
+
+A file with `format = 4` may have an `[adaptation]` table. With it, the simulation measures
+its own clustering as it runs and shifts every weight by one common amount, the bias, to keep
+the measurement inside a band. Without the table the weights never change, which is every rule
+set of formats 1 to 3.
+
+```toml
+# Holds the share of clustered particles between the two ends of `clustered_fraction` by
+# adding one bias to every weight while running. `every` is in steps; `integral_gain` is
+# bias per second and per unit of error, `proportional_gain` bias per unit of error.
+[adaptation]
+clustered_fraction = [0.4, 0.6]
+every = 20
+integral_gain = 0.06
+proportional_gain = 0.1
+bias_limit = 2.0
+```
+
+- **All five keys are required.**
+- **`clustered_fraction` is the band to hold, `[low, high]`.** It is named after the metric the
+  runner reports: the share of particles that are in a cluster of at least 10, where particles
+  closer than `0.75 * r_repel` are linked. `0 <= low < high <= 1`, and the array has exactly
+  two numbers.
+- **`every` is the number of steps between two readings**, an integer from 1 to 4294967295.
+  There is no reading at step 0, and the weights change only at a reading. A reading costs
+  time, so a small value slows the run.
+- **The error is the middle of the band minus the reading.** Too few clustered particles give a
+  positive error and raise the bias, so every colour pair attracts more; too many lower it.
+  The controller aims at the middle, and does not stop acting inside the band.
+- **`integral_gain` is bias per second of simulated time, per unit of error.** With `0.06`, an
+  error of 0.5 moves the bias by 0.03 every second for as long as it lasts. These
+  contributions add up. Because it is per second, changing `every` does not change its
+  strength.
+- **`proportional_gain` is bias per unit of error**, with no time in it. With `0.1`, an error
+  of 0.5 adds 0.05 to the bias while the error lasts, and nothing once it is gone.
+- **`bias_limit` bounds the bias to `[-bias_limit, bias_limit]`**, and the accumulated integral
+  part to the same range. It is in `[0, 2]`: a bias of 2 already takes every weight to 1.
+- **A weight in use is the authored weight plus the bias, clamped to `[-1, 1]`.** The bias is
+  always added to the authored weight, so when it returns to 0 the authored matrix is back.
+- **Both gains at `0` measure and never act,** in a run that starts with them. This is allowed,
+  and is the control for a comparison. If they replace other gains during a run, the bias
+  reached so far is held, not removed.
+- The gains follow the rule of a parameter: finite, not negative, not subnormal. The ends of
+  the band and `bias_limit` follow it too, besides their upper limits.
+- **The weights in the file stay the authored ones.** `matrix` is what the author wrote, not
+  what a run arrived at. A save made while a run is adapting contains the authored matrix and
+  this table, and neither the adapted weights nor the bias. A simulation built from the saved
+  file starts again from a bias of 0.
+
+Written out by the code, the `[adaptation]` table comes last.
 
 ## Error messages
 
@@ -255,17 +316,24 @@ written without any `gain`.
   weight, the parameter's name for a parameter, `[conversion]:` followed by
   `conversion radius` or `conversion rule N` (and the key, where one key is at fault) for a
   conversion, and `[energy]:` followed by `energy`, the array's name and the colour for a
-  value of the energy table. Rules count from 0.
+  value of the energy table. Rules count from 0. For the adaptation it is `[adaptation]:`
+  followed by `adaptation` and the key. The two ends of `clustered_fraction` are called `low`
+  and `high` there, and the message says which number of the array is meant.
+- A `clustered_fraction` that does not have exactly two numbers is a type error with its line,
+  and so is an `every` that is negative, written as `20.0` or above 4294967295. An `every` of
+  `0` is a value out of range.
 - A colour of a conversion rule that is negative, or too large to be an integer at all, is a
   type error with its line. Any other integer is compared with the number of colours and
   reported with its value, however large.
 - When several things are wrong, one is reported. The checks run in this order:
   1. The TOML syntax, and the `format` key being present and an integer.
-  2. The format version: anything but `1`, `2` or `3` is `unsupported format N`, whatever
-     else is in the file.
+  2. The format version: anything but `1`, `2`, `3` or `4` is `unsupported format N`,
+     whatever else is in the file.
   3. A `conversion` key in a `format = 1` file: the message says the table needs
      `format = 2`, whatever is inside the table. Then an `energy` key in a `format = 1` or
-     `format = 2` file: the message says the table needs `format = 3`.
+     `format = 2` file: the message says the table needs `format = 3`. Then an
+     `adaptation` key in a file of format 1 to 3: the message says the table needs
+     `format = 4`.
   4. The other keys: a missing key, an unknown key or table, or a value of the wrong type.
   5. A `gain` key in a conversion rule of a `format = 2` file, whatever its value: the
      message says the key needs `format = 3`.
@@ -287,6 +355,8 @@ written without any `gain`.
       list, and within one rule `by`, `from`, `to`.
   18. The contact radius being above `r_attract`.
   19. A gain other than `0` in a file without an `[energy]` table: the first such rule.
+  20. The adaptation: `low`, `high`, `every`, `integral_gain`, `proportional_gain` and
+      `bias_limit`, in that order, and then `low` being below `high`.
 
   The row count comes before the square check, so 257 rows of one entry each are reported as
   too many rows and not as rows that need 257 entries.
@@ -311,13 +381,14 @@ Two of the cluster metrics are easy to misread:
 
 ## Format version
 
-`format` must be the integer `1`, `2` or `3`.
+`format` must be the integer `1`, `2`, `3` or `4`.
 
 | Version | Adds |
 |---|---|
 | `1` | The name, the description, the matrix and `[params]`. |
 | `2` | The optional `[conversion]` table. |
 | `3` | The optional `[energy]` table, and the optional `gain` key of a conversion rule. |
+| `4` | The optional `[adaptation]` table. |
 
 - A `format = 2` file without a `[conversion]` table is read, and is the same rule set as the
   `format = 1` file with the same keys.
@@ -331,15 +402,21 @@ Two of the cluster metrics are easy to misread:
   `format = 2` file is an error in the same way, whatever its value, `0` included: the
   message says that the `gain` key needs `format = 3`. Change the `format` line to `3`.
   When a `format = 1` file has both tables, `[conversion]` is the one reported.
+- A `format = 4` file need not have an `[adaptation]` table. Without it, it is the same rule
+  set as the `format = 3` file with the same keys. An `[adaptation]` table in an older format
+  is an error, and the message says that the table needs `format = 4`. When the file also has
+  a `[conversion]` or `[energy]` table that its format does not have, that one is reported
+  first.
 - **A file is written in the lowest version that can express it.** `to_toml`, and so the
-  app's save, writes `format = 3` for a rule set with an energy table, `format = 2` for one
-  with conversions and no energy table, and `format = 1` for one with neither
-  (`gameofme_rules::format_of` gives the version). A rule set without conversions or energy
-  therefore stays readable by every build, and a file read as format 2 or 3 without the
+  app's save, writes `format = 4` for a rule set with an adaptation. Without one it writes
+  `format = 3` for a rule set with an energy table, `format = 2` for one with conversions and
+  no energy table, and `format = 1` for one with neither (`gameofme_rules::format_of` gives
+  the version). A rule set without conversions, energy or adaptation
+  therefore stays readable by every build, and a file read as format 2, 3 or 4 without the
   tables is written back as format 1. A `format = 3` file without `[energy]` whose rules say
   `gain = 0.0` is written back as format 2, without the key.
   `gameofme_rules::FORMAT_VERSION` is the newest version read, not the version written.
-- Another integer (`0`, `4`) is rejected with `unsupported format N`. This is checked before
+- Another integer (`0`, `5`) is rejected with `unsupported format N`. This is checked before
   the other keys, so a file in a newer format reports its version and not its first new key.
 - A value that is not an integer (`1.0`, `1.5`), a string (`"1"`), a negative integer or one
   above 4294967295 is a type error, reported with its line like any other wrong type.
@@ -351,7 +428,8 @@ Two of the cluster metrics are easy to misread:
   file. It never reports `[conversion]` as an unknown key, because the version is checked
   first. A build from before format 3 reads `1` and `2`, and given a `format = 3` file it
   stops with "unsupported format 3: the `format` key must be 1 or 2, the versions this build
-  reads". This build says "must be from 1 to 3".
+  reads". A build from before format 4 says "must be from 1 to 3" for a `format = 4` file.
+  This build says "must be from 1 to 4".
 
 **Extension policy.** Unknown keys and tables are errors, so a file that uses any new key or
 table cannot be read by a build that does not know it. Therefore every addition to the

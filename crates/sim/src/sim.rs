@@ -2,7 +2,8 @@
 
 use crate::rng::chance;
 use crate::{
-    EnergySet, NeighbourSearch, Particles, Rng, RuleSet, SimError, SpatialGrid, Vec2, World,
+    AdaptationStatus, EnergySet, MetricsConfig, NeighbourSearch, Particles, Rng, RuleSet, SimError,
+    SpatialGrid, Vec2, World, measure,
 };
 
 /// A conversion decided in a step and not yet applied.
@@ -18,6 +19,45 @@ struct Pending {
     gain: f32,
 }
 
+/// The state of the adaptation controller. It exists exactly while the authored rule set has
+/// an adaptation.
+#[derive(Debug, Clone)]
+struct Control {
+    /// The integral part of the controller, in `f64` as the control law returns it.
+    integral: f64,
+    /// The bias in force, and the last reading.
+    status: AdaptationStatus,
+    /// The authored rule set at the bias in force: what the forces are computed from.
+    in_force: RuleSet,
+}
+
+impl Control {
+    /// The state for running `rules`, or `None` when they have no adaptation. A `previous`
+    /// state is carried on, with its integral and bias clamped to the new limit; without one
+    /// the controller starts at bias 0 with no reading.
+    fn for_rules(
+        rules: &RuleSet,
+        previous: Option<&Control>,
+    ) -> Result<Option<Box<Control>>, SimError> {
+        let Some(adaptation) = rules.adaptation() else {
+            return Ok(None);
+        };
+        let limit = adaptation.bias_limit;
+        let (integral, reading, bias) = previous.map_or((0.0, None, 0.0), |old| {
+            (
+                old.integral.clamp(-f64::from(limit), f64::from(limit)),
+                old.status.reading,
+                old.status.bias.clamp(-limit, limit),
+            )
+        });
+        Ok(Some(Box::new(Control {
+            integral,
+            status: AdaptationStatus { reading, bias },
+            in_force: rules.adapted(bias)?,
+        })))
+    }
+}
+
 /// A running simulation. It owns its rule set and its timestep, so neither can vary from
 /// step to step by accident.
 ///
@@ -28,7 +68,10 @@ struct Pending {
 #[derive(Debug, Clone)]
 pub struct Simulation<N: NeighbourSearch = SpatialGrid> {
     world: World,
+    /// The rules as authored. The adaptation never writes them.
     rules: RuleSet,
+    /// Boxed so that a simulation without an adaptation carries one word.
+    control: Option<Box<Control>>,
     particles: Particles,
     dt: f32,
     search: N,
@@ -107,6 +150,7 @@ impl<N: NeighbourSearch> Simulation<N> {
     ) -> Result<Self, SimError> {
         check_timestep(dt)?;
         check_colours(&particles, &rules)?;
+        let control = Control::for_rules(&rules, None)?;
         for position in &mut particles.positions {
             *position = world.wrap(*position);
         }
@@ -114,6 +158,7 @@ impl<N: NeighbourSearch> Simulation<N> {
         Ok(Simulation {
             world,
             rules,
+            control,
             particles,
             dt,
             search,
@@ -184,6 +229,13 @@ impl<N: NeighbourSearch> Simulation<N> {
     /// Without energy rules the new colours are written and nothing else happens: the step
     /// takes the same arithmetic as before energy existed, and [`Particles::energy`] stays
     /// empty.
+    ///
+    /// With an adaptation (design 08, section 3), a step whose new step count is a multiple of
+    /// `every` ends by measuring the share of clustered particles, with the cluster definition
+    /// [`MetricsConfig::for_params`] gives for the authored parameters. The controller turns
+    /// the reading into a bias, and from the next step on every weight is the authored weight
+    /// plus that bias, clamped to `[-1, 1]`. Steps before the first reading use the authored
+    /// weights.
     pub fn step(&mut self) {
         let params = *self.rules.params();
         let n = self.particles.len();
@@ -196,7 +248,10 @@ impl<N: NeighbourSearch> Simulation<N> {
         //    `forces` and `pending`.
         self.forces.resize(n, Vec2::ZERO);
         let world = &self.world;
-        let rules = &self.rules;
+        let rules = match &self.control {
+            None => &self.rules,
+            Some(control) => &control.in_force,
+        };
         let search = &self.search;
         let positions = &self.particles.positions;
         let colours = &self.particles.colours;
@@ -309,6 +364,37 @@ impl<N: NeighbourSearch> Simulation<N> {
 
         // 6.
         self.steps += 1;
+
+        // 7. The new weights apply from the next step.
+        if self.control.is_some() {
+            self.adapt();
+        }
+    }
+
+    /// Takes a reading and applies the controller's answer, if a reading is due at the
+    /// current step count. Does nothing without an adaptation.
+    ///
+    /// Kept out of line so the step of a rule set without an adaptation is the code it was.
+    #[inline(never)]
+    fn adapt(&mut self) {
+        let Some(adaptation) = self.rules.adaptation() else {
+            return;
+        };
+        if !self.steps.is_multiple_of(u64::from(adaptation.every)) {
+            return;
+        }
+        let config = MetricsConfig::for_params(self.rules.params());
+        let reading = measure(self, &config).clustered_fraction;
+        let period = f64::from(adaptation.every) * f64::from(self.dt);
+        if let Some(control) = self.control.as_deref_mut() {
+            let (integral, bias) = adaptation.update(control.integral, reading, period);
+            control.integral = integral;
+            control.status = AdaptationStatus {
+                reading: Some(reading),
+                bias,
+            };
+            control.in_force.rebias(&self.rules, bias);
+        }
     }
 
     /// The particles in their current state.
@@ -321,9 +407,26 @@ impl<N: NeighbourSearch> Simulation<N> {
         &self.world
     }
 
-    /// The rule set in force.
+    /// The rule set as authored: the one given at construction or to the last successful
+    /// [`Simulation::set_rules`]. An adaptation never changes it; the weights it makes of it
+    /// are [`Simulation::matrix_in_force`].
     pub fn rules(&self) -> &RuleSet {
         &self.rules
+    }
+
+    /// What the adaptation controller last measured and the bias in force, or `None` when the
+    /// rule set has no adaptation.
+    pub fn adaptation(&self) -> Option<AdaptationStatus> {
+        self.control.as_deref().map(|control| control.status)
+    }
+
+    /// The weights the next step uses, in row-major order: the authored matrix, or, with an
+    /// adaptation, the authored matrix with the bias in force added and clamped to `[-1, 1]`.
+    pub fn matrix_in_force(&self) -> &[f32] {
+        match &self.control {
+            None => self.rules.matrix(),
+            Some(control) => control.in_force.matrix(),
+        }
     }
 
     /// Replaces the rule set. Returns `ColourOutOfRange`, leaving the old rules and the
@@ -337,10 +440,22 @@ impl<N: NeighbourSearch> Simulation<N> {
     /// - with energy rules and a filled array, it is kept as it is, whatever the new table
     ///   says.
     ///
+    /// What happens to the adaptation controller depends on both rule sets:
+    ///
+    /// - old and new have an adaptation: the controller's integral, bias and last reading are
+    ///   kept, the first two clamped to the new `bias_limit`, and the new authored weights
+    ///   get that bias at once;
+    /// - the new rules have none: its state is dropped and the authored matrix applies;
+    /// - only the new rules have one: it starts at bias 0 with no reading.
+    ///
+    /// Readings stay due at multiples of `every` of the step count, not of the steps since
+    /// this call.
+    ///
     /// The counters ([`Simulation::converted`], [`Simulation::starved`]), the step count and
     /// the chance seed are kept.
     pub fn set_rules(&mut self, rules: RuleSet) -> Result<(), SimError> {
         check_colours(&self.particles, &rules)?;
+        let control = Control::for_rules(&rules, self.control.as_deref())?;
         match rules.energy() {
             None => self.particles.fill_energy(None),
             Some(table) if self.particles.energy.is_empty() => {
@@ -349,6 +464,7 @@ impl<N: NeighbourSearch> Simulation<N> {
             Some(_) => {}
         }
         self.rules = rules;
+        self.control = control;
         Ok(())
     }
 

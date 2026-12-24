@@ -292,16 +292,16 @@ fn the_design_example_is_written_as_the_design_shows_it() {
 }
 
 #[test]
-fn format_version_is_3_and_the_next_one_is_unsupported() {
-    assert_eq!(FORMAT_VERSION, 3);
-    let error = parse(&example_with("format = 3\n", "format = 4\n")).unwrap_err();
+fn format_version_is_4_and_the_next_one_is_unsupported() {
+    assert_eq!(FORMAT_VERSION, 4);
+    let error = parse(&example_with("format = 3\n", "format = 5\n")).unwrap_err();
     assert!(
-        matches!(error, RuleFileError::UnsupportedFormat { found: 4 }),
+        matches!(error, RuleFileError::UnsupportedFormat { found: 5 }),
         "{error:?}"
     );
     assert_eq!(
         error.to_string(),
-        "unsupported format 4: the `format` key must be from 1 to 3, the versions this build \
+        "unsupported format 5: the `format` key must be from 1 to 4, the versions this build \
          reads"
     );
 }

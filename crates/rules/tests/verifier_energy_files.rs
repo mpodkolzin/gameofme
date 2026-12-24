@@ -297,9 +297,9 @@ fn refusals_name_the_table_the_key_and_the_value() {
             vec!["`gain`", "format = 3", "format = 2"],
         ),
         (
-            "format 4",
-            example_with("format = 3", "format = 4"),
-            vec!["4", "1 to 3"],
+            "format 5",
+            example_with("format = 3", "format = 5"),
+            vec!["5", "1 to 4"],
         ),
         (
             "gain without [energy]",
