@@ -1,0 +1,31 @@
+# gameofme rule file. Format reference: rules/README.md
+#
+# A controller, not a rule set to watch: only the [adaptation] table matters here. Scoring
+# (`gameofme-run controllers/hold-half.toml --score-starts A,B,...`) puts that table on each
+# start file and ignores the matrix and the parameters below. They are here because every
+# rule file must have them, and are the smallest valid ones: one colour, no attraction.
+format = 4
+name = "hold-half"
+description = """
+Holds the share of clustered particles around one half.
+"""
+
+matrix = [[0.0]]
+
+[params]
+r_repel = 25.0
+r_peak = 50.0
+r_attract = 75.0
+force_strength = 100.0
+friction = 2.0
+max_speed = 200.0
+
+# Holds the share of clustered particles between the two ends of `clustered_fraction` by
+# adding one bias to every weight while running. `every` is in steps; `integral_gain` is
+# bias per second and per unit of error, `proportional_gain` bias per unit of error.
+[adaptation]
+clustered_fraction = [0.4, 0.6]
+every = 5
+integral_gain = 0.15
+proportional_gain = 0.15
+bias_limit = 2.0

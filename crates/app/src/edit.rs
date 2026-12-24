@@ -239,11 +239,11 @@ pub fn limit_reason(rules: &RuleSet, target: Target, direction: Direction) -> Op
 }
 
 /// New random weights, with everything else kept: the colour count, the parameters, the
-/// conversions and the energy rules.
+/// conversions, the energy rules and the adaptation.
 ///
 /// The weights are those of
 /// `RuleSet::random(rules.colours(), *rules.params(), &mut Rng::new(rule_seed))`, so for a
-/// rule set without conversions and without energy rules the result equals that rule set.
+/// rule set without conversions, energy rules and adaptation the result equals that rule set.
 pub fn randomised(rules: &RuleSet, rule_seed: u64) -> Result<RuleSet, SimError> {
     let drawn = RuleSet::random(rules.colours(), *rules.params(), &mut Rng::new(rule_seed))?;
     rules.with_matrix(drawn.matrix().to_vec())

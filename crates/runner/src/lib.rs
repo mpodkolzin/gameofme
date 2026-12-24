@@ -32,6 +32,7 @@
 //! assert!(report.to_json("example", false).starts_with("{\"schema\":1,"));
 //! ```
 
+pub mod adaptation;
 pub mod cli;
 pub mod population;
 
@@ -46,6 +47,7 @@ use gameofme_sim::{
 };
 use serde::Serialize;
 
+use adaptation::{AdaptationFigures, Trace};
 use population::{ColourFigures, PopulationSummary};
 
 /// The largest particle count [`run`] accepts.
@@ -69,6 +71,10 @@ pub const MAX_SAMPLES: u64 = 10_000;
 /// The largest number of population records per seed; see
 /// [`RunSettings::population_every`].
 pub const MAX_POPULATION_RECORDS: u64 = 100_000;
+
+/// The largest number of adaptation readings per seed that can be reported one by one; see
+/// [`RunSettings::adaptation_trace`]. The figures alone have no such cap.
+pub const MAX_ADAPTATION_READINGS: u64 = 100_000;
 
 /// The value of the `schema` key in the JSON. It changes only when a key is removed or
 /// changes meaning; consumers must ignore keys they do not know.
@@ -118,6 +124,12 @@ pub struct RunSettings {
     /// per seed. Default `None`, which leaves the report and its JSON as they are without
     /// this setting.
     pub population_every: Option<u64>,
+    /// Whether each run reports every reading of its adaptation controller, as
+    /// [`AdaptationFigures::trace`]. [`run`] then refuses a rule set whose controller would
+    /// take more than [`MAX_ADAPTATION_READINGS`] readings per seed;
+    /// [`validate`](RunSettings::validate) cannot check that, because the interval is in the
+    /// rule set. No effect on a rule set without an adaptation. Default `false`.
+    pub adaptation_trace: bool,
 }
 
 impl RunSettings {
@@ -144,6 +156,7 @@ impl RunSettings {
             metrics,
             jobs,
             population_every: None,
+            adaptation_trace: false,
         }
     }
 
@@ -261,6 +274,29 @@ impl RunSettings {
         Ok(())
     }
 
+    /// Checks the one setting whose limit depends on the rule set: the number of readings
+    /// [`adaptation_trace`](Self::adaptation_trace) would report.
+    fn validate_trace(&self, rules: &RuleSet) -> Result<(), RunError> {
+        let Some(adaptation) = rules.adaptation().filter(|_| self.adaptation_trace) else {
+            return Ok(());
+        };
+        // A rule set that exists has an `every` of at least 1.
+        let every = adaptation.every;
+        let readings = self.steps / u64::from(every);
+        if readings > MAX_ADAPTATION_READINGS {
+            return Err(RunError::InvalidSetting {
+                setting: Setting::AdaptationTrace,
+                message: format!(
+                    "steps {} and the rule set's adaptation every {every} give {readings} \
+                     readings; at most {MAX_ADAPTATION_READINGS} are allowed in a trace, so \
+                     lower steps, raise every or leave the trace out",
+                    self.steps
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// The step counts at which the per-colour counts are recorded, in increasing order:
     /// 0, N, 2N and so on up to `steps`, where N is
     /// [`population_every`](Self::population_every). The first entry is always 0, the spawn;
@@ -346,6 +382,12 @@ pub enum Setting {
     Jobs,
     /// [`RunSettings::population_every`], or the number of records it leads to.
     PopulationEvery,
+    /// [`RunSettings::adaptation_trace`], or the number of readings it would report.
+    AdaptationTrace,
+    /// The controller given to [`adaptation::score`].
+    Controller,
+    /// The starts given to [`adaptation::score`].
+    ScoreStarts,
 }
 
 /// Why a run did not produce a report.
@@ -507,6 +549,10 @@ pub struct SeedRun {
     /// [`RunSettings::population_every`] is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub population: Option<Population>,
+    /// How the adaptation controller did; `None`, and absent from the JSON, unless the rule
+    /// set has an adaptation ([`RuleSet::adaptation`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adaptation: Option<AdaptationFigures>,
 }
 
 /// The six metrics across seeds, and the histogram averaged over seeds.
@@ -636,6 +682,9 @@ impl Report {
 ///   ([`RuleSet::energy`]): per seed, [`PopulationEnergy`], the starvations and conversions
 ///   after the burn-in and the mean energy of each colour at each record. Nothing is added
 ///   across seeds.
+/// - Adaptation, only when the rule set has one ([`RuleSet::adaptation`]): per seed, the
+///   figures of [`adaptation::figures`] over the controller's readings, and the readings
+///   themselves when [`RunSettings::adaptation_trace`] is set. Nothing is added across seeds.
 ///
 /// Means are a sum in index order divided by the count, and deviations a second pass over
 /// the squared differences, so one sample or one seed gives a deviation of exactly 0.
@@ -651,8 +700,9 @@ impl Report {
 ///
 /// # Errors
 ///
-/// [`RunError::InvalidSetting`] when [`RunSettings::validate`] fails, before anything is
-/// simulated. [`RunError::Build`] when the core cannot build a simulation.
+/// [`RunError::InvalidSetting`] when [`RunSettings::validate`] fails or an adaptation trace
+/// would be longer than [`MAX_ADAPTATION_READINGS`], before anything is simulated.
+/// [`RunError::Build`] when the core cannot build a simulation.
 ///
 /// # Cost
 ///
@@ -668,6 +718,7 @@ impl Report {
 /// slow.
 pub fn run(rules: &RuleSet, settings: &RunSettings) -> Result<Report, RunError> {
     settings.validate()?;
+    settings.validate_trace(rules)?;
     let world = World::new(settings.world.0, settings.world.1).map_err(|error| {
         RunError::InvalidSetting {
             setting: Setting::World,
@@ -808,6 +859,9 @@ fn run_seed(
         }
     };
     record(&sim, &mut population);
+    // The controller's readings, empty without an adaptation. They are taken by the core
+    // during `step`; this only copies them out, so it does not touch the simulation either.
+    let mut trace = Trace::default();
     // The core's two event counters as they stand after `burn_in` steps. They start at 0, so
     // this is already right for a burn-in of 0. `burn_in` is at most `steps` and the last
     // sample is at `steps`, so the loop below passes through it.
@@ -819,6 +873,17 @@ fn run_seed(
                 events_at_burn_in = (sim.starved(), sim.converted());
             }
             record(&sim, &mut population);
+            // The status outlives the step that made it, so the step count says whether it
+            // is new.
+            if let Some(adaptation) = rules.adaptation()
+                && sim.step_count() % u64::from(adaptation.every) == 0
+                && let Some(status) = sim.adaptation()
+                && let Some(reading) = status.reading
+            {
+                trace.reading.push(reading);
+                // Adding 0 turns a bias of -0 into 0, which would be written as `-0.0`.
+                trace.bias.push(status.bias + 0.0);
+            }
         }
         let metrics = measure(&sim, &settings.metrics);
         for (series, value) in samples.iter_mut().zip(values(&metrics)) {
@@ -850,6 +915,12 @@ fn run_seed(
         }
     }
 
+    let adaptation = rules.adaptation().map(|adaptation| {
+        let mut figures = adaptation::figures(adaptation, &trace, settings.burn_in);
+        figures.trace = settings.adaptation_trace.then_some(trace);
+        figures
+    });
+
     let count = sample_steps.len() as f64;
     let series = |index: usize| -> Series {
         let values = &samples[index];
@@ -880,6 +951,7 @@ fn run_seed(
                 .collect(),
         },
         population,
+        adaptation,
     })
 }
 

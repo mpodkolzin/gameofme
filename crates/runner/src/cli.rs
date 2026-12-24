@@ -1,4 +1,5 @@
-//! The `gameofme-run` command line: hand-parsed flags around [`run`](crate::run).
+//! The `gameofme-run` command line: hand-parsed flags around [`run`](crate::run) and
+//! [`score`](crate::adaptation::score).
 //!
 //! [`execute`] does everything except touch stdout and stderr, so it can be tested without a
 //! child process: it returns the text for stdout, or a one-line message and an exit code.
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use gameofme_sim::MetricsConfig;
 
+use crate::adaptation::{score, score_settings};
 use crate::{MAX_SEEDS, RunError, RunSettings, Setting, default_jobs, run};
 
 /// Exit code for a rule file that could not be read, parsed or validated, or a run that
@@ -40,14 +42,39 @@ Steps a rule file over several seeds and prints metrics as one JSON document.
                       at most 100000 records per seed; for a rule file with an
                       [energy] table also the mean energy of each colour at each record
                       and the starvations and conversions after the burn-in          [off]
+  --adaptation-trace  for a rule file with an [adaptation] table, also report every
+                      reading of the controller and the bias after it; at most
+                      100000 readings per seed; no effect on other rule files
+  --score-starts LIST
+                      score the controller in RULE_FILE over these rule files,
+                      comma-separated, and print a score document instead; see below
   --pretty            indent the JSON
   --help
+
+For a rule file with an [adaptation] table each run also reports how well the controller
+reached and held its band. Its readings always use the default cluster definition, whatever
+--link-radius and --min-cluster are.
+
+With --score-starts only the [adaptation] table of RULE_FILE is used. Each start file is run
+with that table in place of any of its own, and again with both gains at 0 as the control.
+The document has \"kind\": \"adaptation-score\", and:
+  score    the mean share of readings in the band (in_band), over all starts and seeds
+  passed   true if for every start and seed the band was reached by --burn-in, at least 0.8
+           of the readings from there on were in it, and at most 0.2 of the control's were
+  starts   per start file, over its seeds: the lowest share held after the burn-in, the mean
+           in_band, the latest step at which the band was reached (null if any seed never
+           reached it), the highest share held by the control and the highest share of
+           readings with the bias at its limit
+At least 10 readings of the controller must fall on or after --burn-in, so give --burn-in
+when --steps is 1000 or less. The start files must be different files with different names.
+It does not go with --sample-every, --link-radius, --min-cluster, --population-every or
+--adaptation-trace, which have no effect on a score. A path cannot contain a comma.
 
 A flag takes its value as `--flag value` or `--flag=value`. --steps 0 measures the spawn.
 The output is the same bytes for the same build, machine, arguments and file.
 
-Exit codes: 0 success; 1 the rule file could not be read, parsed or validated, or the run
-could not be built; 2 bad command line.
+Exit codes: 0 success; 1 a rule file could not be read, parsed or validated, or has no
+[adaptation] table to score, or the run could not be built; 2 bad command line.
 ";
 
 /// The arguments of a run, as given. `None` means the flag was absent.
@@ -75,16 +102,22 @@ pub struct Options {
     pub jobs: Option<usize>,
     /// `--population-every`.
     pub population_every: Option<u64>,
+    /// `--adaptation-trace`.
+    pub adaptation_trace: bool,
+    /// `--score-starts`, split at the commas, in the order written.
+    pub score_starts: Option<Vec<PathBuf>>,
     /// `--pretty`.
     pub pretty: bool,
 }
 
 /// What the command line asks for.
+// One value per process, so the size of the larger variant costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// `--help` was given, anywhere.
     Help,
-    /// A run.
+    /// A run, or a score when [`Options::score_starts`] is set.
     Run(Options),
 }
 
@@ -122,6 +155,9 @@ pub fn execute(args: &[OsString]) -> Result<String, CliError> {
         Command::Help => return Ok(USAGE.to_owned()),
         Command::Run(options) => options,
     };
+    if let Some(starts) = &options.score_starts {
+        return execute_score(&options, starts);
+    }
 
     // Every check on the settings is independent of the rule file, so they are made first,
     // around a placeholder cluster definition that the file's parameters replace below.
@@ -142,6 +178,55 @@ pub fn execute(args: &[OsString]) -> Result<String, CliError> {
     let mut json = report.to_json(&file.name, options.pretty);
     json.push('\n');
     Ok(json)
+}
+
+/// [`execute`] for a command line with `--score-starts`.
+fn execute_score(options: &Options, start_files: &[PathBuf]) -> Result<String, CliError> {
+    // The settings are checked before a file is opened, as for a run. The cluster definition
+    // of a start file has no effect on a score, so these are also the final ones.
+    let settings = score_settings(&settings_from(options, None));
+    settings.validate().map_err(usage_error)?;
+
+    let load = |path: &Path| {
+        gameofme_rules::load(path).map_err(|error| CliError::failure(error.one_line(path)))
+    };
+    let file = load(&options.rule_file)?;
+    let Some(controller) = file.rules.adaptation() else {
+        return Err(CliError::failure(format!(
+            "{}: there is no [adaptation] table; --score-starts needs one to score",
+            options.rule_file.display()
+        )));
+    };
+    let starts = start_files
+        .iter()
+        .map(|path| load(path).map(|start| (start.name, start.rules)))
+        .collect::<Result<Vec<_>, _>>()?;
+    refuse_repeated_files(start_files)?;
+
+    let report = score(controller, &starts, &settings).map_err(usage_error)?;
+    let mut json = report.to_json(&file.name, options.pretty);
+    json.push('\n');
+    Ok(json)
+}
+
+/// Refuses two paths that lead to the same file under different spellings, which would count
+/// one start double. The files must exist.
+fn refuse_repeated_files(paths: &[PathBuf]) -> Result<(), CliError> {
+    let mut resolved: Vec<PathBuf> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let real = path.canonicalize().map_err(|error| {
+            CliError::failure(format!("cannot resolve {}: {error}", path.display()))
+        })?;
+        if let Some(earlier) = resolved.iter().position(|earlier| *earlier == real) {
+            return Err(CliError::usage(format!(
+                "--score-starts: '{}' and '{}' are the same file",
+                paths[earlier].display(),
+                path.display()
+            )));
+        }
+        resolved.push(real);
+    }
+    Ok(())
 }
 
 /// The run settings for `options`: the defaults, with every given flag applied.
@@ -183,6 +268,7 @@ fn settings_from(options: &Options, file_metrics: Option<MetricsConfig>) -> RunS
         .jobs
         .unwrap_or_else(|| default_jobs(settings.seeds.len()));
     settings.population_every = options.population_every;
+    settings.adaptation_trace = options.adaptation_trace;
     settings
 }
 
@@ -201,6 +287,10 @@ fn usage_error(error: RunError) -> CliError {
             Setting::LinkRadius => "--link-radius",
             Setting::Jobs => "--jobs",
             Setting::PopulationEvery => "--population-every",
+            Setting::AdaptationTrace => "--adaptation-trace",
+            // There is no flag for the controller; one from a rule file is always valid.
+            Setting::Controller => "controller",
+            Setting::ScoreStarts => "--score-starts",
         },
         RunError::Build { .. } => return CliError::failure(error.to_string()),
     };
@@ -214,7 +304,7 @@ fn one_line(message: &str) -> String {
 }
 
 /// The flags that take a value, in the order of the usage text.
-const VALUE_FLAGS: [&str; 10] = [
+const VALUE_FLAGS: [&str; 11] = [
     "--seeds",
     "--steps",
     "--burn-in",
@@ -225,10 +315,20 @@ const VALUE_FLAGS: [&str; 10] = [
     "--min-cluster",
     "--jobs",
     "--population-every",
+    "--score-starts",
 ];
 
 /// The flags that take no value.
-const SWITCHES: [&str; 2] = ["--pretty", "--help"];
+const SWITCHES: [&str; 3] = ["--adaptation-trace", "--pretty", "--help"];
+
+/// The flags that have no effect on a score, and so are refused next to `--score-starts`.
+const NOT_WITH_SCORE: [&str; 5] = [
+    "--sample-every",
+    "--link-radius",
+    "--min-cluster",
+    "--population-every",
+    "--adaptation-trace",
+];
 
 /// Parses the arguments (without the program name).
 ///
@@ -260,6 +360,8 @@ pub fn parse_args(args: &[OsString]) -> Result<Command, String> {
         min_cluster: None,
         jobs: None,
         population_every: None,
+        adaptation_trace: false,
+        score_starts: None,
         pretty: false,
     };
 
@@ -307,7 +409,11 @@ pub fn parse_args(args: &[OsString]) -> Result<Command, String> {
                 return Err(format!("{flag} takes no value, but got '{text}'"));
             }
             // `--help` returned above; `--help=x` was rejected just now.
-            options.pretty = true;
+            match flag {
+                "--adaptation-trace" => options.adaptation_trace = true,
+                "--pretty" => options.pretty = true,
+                _ => unreachable!("every switch is handled"),
+            }
             continue;
         }
 
@@ -334,8 +440,17 @@ pub fn parse_args(args: &[OsString]) -> Result<Command, String> {
             "--population-every" => {
                 options.population_every = Some(parse_whole(value).map_err(named)?);
             }
+            "--score-starts" => options.score_starts = Some(parse_files(value).map_err(named)?),
             _ => unreachable!("every value flag is handled"),
         }
+    }
+
+    if options.score_starts.is_some()
+        && let Some(flag) = NOT_WITH_SCORE.iter().find(|flag| seen.contains(flag))
+    {
+        return Err(format!(
+            "{flag} has no effect on a score; leave it out with --score-starts"
+        ));
     }
 
     match rule_file {
@@ -378,6 +493,23 @@ fn parse_world(text: &str) -> Result<(f32, f32), String> {
     let width = width.parse::<f32>().map_err(|_| form())?;
     let height = height.parse::<f32>().map_err(|_| form())?;
     Ok((width, height))
+}
+
+/// A comma-separated list of paths, in the order written. Rejects an empty entry and a path
+/// written twice, which would count one start double.
+fn parse_files(text: &str) -> Result<Vec<PathBuf>, String> {
+    let entries: Vec<&str> = text.split(',').collect();
+    if entries.contains(&"") {
+        return Err(format!(
+            "'{text}' has an empty entry; write rule files separated by commas"
+        ));
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        if entries[..index].contains(entry) {
+            return Err(format!("'{entry}' is listed more than once"));
+        }
+    }
+    Ok(entries.into_iter().map(PathBuf::from).collect())
 }
 
 /// A comma-separated list of seeds and inclusive ranges, in the order written.
@@ -466,6 +598,8 @@ mod tests {
                 min_cluster: None,
                 jobs: None,
                 population_every: None,
+                adaptation_trace: false,
+                score_starts: None,
                 pretty: false,
             }
         );
@@ -485,6 +619,8 @@ mod tests {
             min_cluster: Some(4),
             jobs: Some(2),
             population_every: Some(25),
+            adaptation_trace: true,
+            score_starts: None,
             pretty: true,
         };
         let spaced = options(&[
@@ -509,6 +645,7 @@ mod tests {
             "2",
             "--population-every",
             "25",
+            "--adaptation-trace",
             "--pretty",
         ]);
         assert_eq!(spaced, expected);
@@ -525,8 +662,47 @@ mod tests {
             "--min-cluster=4",
             "--jobs=2",
             "--population-every=25",
+            "--adaptation-trace",
         ]);
         assert_eq!(inline, expected);
+    }
+
+    #[test]
+    fn the_start_files_are_split_at_the_commas() {
+        let expected = Some(vec![PathBuf::from("b.toml"), PathBuf::from("dir/c d.toml")]);
+        for line in [
+            &["a.toml", "--score-starts", "b.toml,dir/c d.toml"][..],
+            &["--score-starts=b.toml,dir/c d.toml", "a.toml", "--jobs=2"],
+        ] {
+            let options = options(line);
+            assert_eq!(options.score_starts, expected);
+            assert_eq!(options.rule_file, PathBuf::from("a.toml"));
+        }
+    }
+
+    #[test]
+    fn flags_without_effect_on_a_score_are_refused_next_to_it() {
+        for flag in NOT_WITH_SCORE {
+            let mut line = vec!["a.toml", flag];
+            if VALUE_FLAGS.contains(&flag) {
+                line.push("5");
+            }
+            // Fine on its own, refused with a score.
+            options(&line);
+            line.extend(["--score-starts", "b.toml"]);
+            assert_eq!(
+                error(&line),
+                format!("{flag} has no effect on a score; leave it out with --score-starts")
+            );
+        }
+    }
+
+    #[test]
+    fn the_usage_names_the_limits_of_a_score() {
+        use crate::adaptation::{PASS_MAX_CONTROL_HELD, PASS_MIN_HELD, REACH_READINGS};
+        assert!(USAGE.contains(&format!("At least {REACH_READINGS} readings")));
+        assert!(USAGE.contains(&format!("at least {PASS_MIN_HELD}\n")));
+        assert!(USAGE.contains(&format!("at most {PASS_MAX_CONTROL_HELD} ")));
     }
 
     #[test]
@@ -643,6 +819,14 @@ mod tests {
                 &["--pretty", "more than once"],
             ),
             (&["a.toml", "--pretty=yes"], &["--pretty", "takes no value"]),
+            (
+                &["a.toml", "--adaptation-trace=1"],
+                &["--adaptation-trace", "takes no value"],
+            ),
+            (
+                &["a.toml", "--adaptation-trace", "--adaptation-trace"],
+                &["--adaptation-trace", "more than once"],
+            ),
             (&["a.toml", "--stpes", "5"], &["unknown flag", "'--stpes'"]),
             (&["a.toml", "-h"], &["unknown flag", "'-h'"]),
             (&["a.toml", "--"], &["unknown flag", "'--'"]),
@@ -807,6 +991,16 @@ mod tests {
         );
         // The usage text names the same cap.
         assert!(USAGE.contains(&format!("at most {}", crate::MAX_POPULATION_RECORDS)));
+    }
+
+    #[test]
+    fn the_two_switches_are_independent() {
+        let traced = options(&["a.toml", "--adaptation-trace"]);
+        assert_eq!((traced.adaptation_trace, traced.pretty), (true, false));
+        assert!(settings_from(&traced, None).adaptation_trace);
+        let pretty = options(&["a.toml", "--pretty"]);
+        assert_eq!((pretty.adaptation_trace, pretty.pretty), (false, true));
+        assert!(!settings_from(&pretty, None).adaptation_trace);
     }
 
     #[test]

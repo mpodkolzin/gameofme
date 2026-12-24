@@ -723,6 +723,7 @@ fn hand_built_report() -> Report {
                 mean_count: vec![66.0, 12.0, 1e-7],
             },
             population: None,
+            adaptation: None,
         }],
     }
 }

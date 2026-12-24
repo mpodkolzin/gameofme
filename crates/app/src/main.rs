@@ -11,6 +11,9 @@ mod hud;
 mod panel;
 mod render;
 mod simulation;
+
+#[cfg(test)]
+mod adaptation_tests;
 // Added by the verifier: tests only, compiled only for `cargo test`.
 #[cfg(test)]
 mod verifier_m6;

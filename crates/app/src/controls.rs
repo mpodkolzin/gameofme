@@ -65,8 +65,8 @@ pub enum Action {
     ToggleFocus,
     /// Moves the value under the cursor one step.
     Nudge(Direction, Step),
-    /// New random weights; the colour count, the parameters, the conversions and the energy
-    /// rules are kept.
+    /// New random weights; the colour count, the parameters, the conversions, the energy
+    /// rules and the adaptation are kept.
     /// Restarts at this seed.
     Randomise,
     /// The library entry this many places on, wrapping round; restarts at this seed.
@@ -250,32 +250,33 @@ pub fn save_base(origin: &Origin) -> String {
 /// The description written into a saved file: where the rules came from, whether they were
 /// edited, and the app's seed. No clock and nothing typed by the user.
 ///
-/// `converts` is whether the rule set being saved has conversions, and `has_energy` whether
-/// it has energy rules. Random weights have neither of their own, so a random origin with
-/// either is one where `N` kept those parts of the rule set before it, and the description
-/// names each part that was kept: the file name (`random-N-NNN.toml`) does not. The name of
-/// that earlier rule set is not kept, so it is not given. A named origin's description is
-/// the same whatever the rule set holds.
-pub fn save_description(
-    origin: &Origin,
-    edited: bool,
-    seed: u64,
-    converts: bool,
-    has_energy: bool,
-) -> String {
+/// `rules` is the rule set being saved. Random weights have no conversions, energy rules or
+/// adaptation of their own, so a random origin with any of them is one where `N` kept those
+/// parts of the rule set before it, and the description names each part that was kept: the
+/// file name (`random-N-NNN.toml`) does not. The name of that earlier rule set is not kept,
+/// so it is not given. A named origin's description is the same whatever the rule set holds.
+pub fn save_description(origin: &Origin, edited: bool, seed: u64, rules: &RuleSet) -> String {
     let from = match origin {
         Origin::Random { rule_seed } => {
             let random = format!("random weights (rule seed {rule_seed})");
-            let kept = match (converts, has_energy) {
-                (true, true) => "conversions and the energy rules",
-                (true, false) => "conversions",
-                (false, true) => "energy rules",
-                (false, false) => "",
-            };
-            if kept.is_empty() {
-                random
-            } else {
-                format!("{random} with the {kept} of the rule set before them")
+            let kept: Vec<&str> = [
+                (rules.conversions().is_some(), "the conversions"),
+                (rules.energy().is_some(), "the energy rules"),
+                (rules.adaptation().is_some(), "the adaptation"),
+            ]
+            .into_iter()
+            .filter_map(|(present, part)| present.then_some(part))
+            .collect();
+            match kept.split_last() {
+                None => random,
+                Some((last, rest)) => {
+                    let list = if rest.is_empty() {
+                        (*last).to_owned()
+                    } else {
+                        format!("{} and {last}", rest.join(", "))
+                    };
+                    format!("{random} with {list} of the rule set before them")
+                }
             }
         }
         Origin::Named { name } => name.clone(),
@@ -449,13 +450,8 @@ pub fn apply_action(
                 return;
             }
             let base = save_base(&controls.origin);
-            let description = save_description(
-                &controls.origin,
-                controls.edited,
-                state.seed,
-                rules.conversions().is_some(),
-                rules.energy().is_some(),
-            );
+            let description =
+                save_description(&controls.origin, controls.edited, state.seed, rules);
             match host.save(&base, &description, rules) {
                 Ok(label) => {
                     info!("saved {label}");
@@ -532,7 +528,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::time::TimeUpdateStrategy;
-    use gameofme_sim::{Conversion, ConversionSet, EnergySet, Params, Rng};
+    use gameofme_sim::{Adaptation, Conversion, ConversionSet, EnergySet, Params, Rng};
 
     use super::*;
     use crate::host::{MemoryHost, NativeHost};
@@ -2519,18 +2515,18 @@ max_speed = 200.0
             name: "cycle".to_owned(),
         };
         assert_eq!(
-            save_description(&random, false, 7, false, false),
+            save_description(&random, false, 7, &with_parts(false, false, false)),
             "Saved from the gameofme app. Started from random weights (rule seed 9). App seed 7."
         );
         assert_eq!(
-            save_description(&random, false, 7, true, false),
+            save_description(&random, false, 7, &with_parts(true, false, false)),
             "Saved from the gameofme app. Started from random weights (rule seed 9) with the \
              conversions of the rule set before them. App seed 7."
         );
         // A named origin's conversions are its own: nothing to add.
         for converts in [false, true] {
             assert_eq!(
-                save_description(&named, true, 7, converts, false),
+                save_description(&named, true, 7, &with_parts(converts, false, false)),
                 "Saved from the gameofme app. Started from cycle, then edited by hand. App \
                  seed 7."
             );
@@ -3059,11 +3055,98 @@ max_speed = 200.0
         assert_eq!(&received[0].rules, state.sim.rules());
     }
 
+    /// Three colours with the parts asked for.
+    fn with_parts(converts: bool, has_energy: bool, adapts: bool) -> RuleSet {
+        let convert = Conversion {
+            by: 0,
+            from: 1,
+            to: 0,
+            probability: 0.5,
+            gain: 0.0,
+        };
+        let conversions = ConversionSet::new(20.0, vec![convert]).unwrap();
+        let energy = EnergySet::new(vec![1.0; 3], vec![1.0; 3], vec![1, 2, 0]).unwrap();
+        let adaptation = Adaptation {
+            low: 0.4,
+            high: 0.6,
+            every: 20,
+            integral_gain: 0.06,
+            proportional_gain: 0.1,
+            bias_limit: 2.0,
+        };
+        three_colours()
+            .with_energy(has_energy.then_some(energy))
+            .unwrap()
+            .with_conversions(converts.then_some(conversions))
+            .unwrap()
+            .with_adaptation(adapts.then_some(adaptation))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_description_of_a_save_names_a_kept_adaptation_beside_every_other_part() {
+        let random = Origin::Random { rule_seed: 9 };
+        let named = Origin::Named {
+            name: "chain".to_owned(),
+        };
+        for (converts, has_energy, kept) in [
+            (false, false, "the adaptation"),
+            (true, false, "the conversions and the adaptation"),
+            (false, true, "the energy rules and the adaptation"),
+            (
+                true,
+                true,
+                "the conversions, the energy rules and the adaptation",
+            ),
+        ] {
+            let rules = with_parts(converts, has_energy, true);
+            assert_eq!(
+                save_description(&random, false, 7, &rules),
+                format!(
+                    "Saved from the gameofme app. Started from random weights (rule seed 9) \
+                     with {kept} of the rule set before them. App seed 7."
+                )
+            );
+            assert_eq!(
+                save_description(&named, true, 7, &rules),
+                "Saved from the gameofme app. Started from chain, then edited by hand. App \
+                 seed 7."
+            );
+        }
+    }
+
+    #[test]
+    fn a_save_after_n_on_an_adapting_rule_set_says_the_adaptation_was_kept() {
+        let rules = with_parts(false, false, true);
+        let mut state = state_with(Some(rules.clone()));
+        let mut controls = controls_for(&state, Vec::new());
+        let host = MemoryHost::default();
+
+        apply_action(&mut state, &mut controls, &host, Action::Randomise);
+        assert_ne!(state.sim.rules().matrix(), rules.matrix());
+        apply_action(&mut state, &mut controls, &host, Action::Save);
+
+        let saved = host.saved();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, "random-8-001.toml");
+        let file = gameofme_rules::parse(&saved[0].1).unwrap();
+        assert_eq!(
+            file.description,
+            "Saved from the gameofme app. Started from random weights (rule seed 8) with the \
+             adaptation of the rule set before them. App seed 7."
+        );
+        assert!(file.rules.adaptation().is_some());
+        assert_eq!(file.rules.adaptation(), rules.adaptation());
+        assert_eq!(&file.rules, state.sim.rules());
+    }
+
     #[test]
     fn the_description_of_a_save_names_each_part_a_random_origin_kept() {
         let random = Origin::Random { rule_seed: 9 };
-        let described =
-            |converts, has_energy| save_description(&random, false, 7, converts, has_energy);
+        let described = |converts, has_energy| {
+            let rules = with_parts(converts, has_energy, false);
+            save_description(&random, false, 7, &rules)
+        };
         assert_eq!(
             described(false, false),
             "Saved from the gameofme app. Started from random weights (rule seed 9). App seed 7."
@@ -3090,7 +3173,7 @@ max_speed = 200.0
         };
         for (converts, has_energy) in [(false, false), (true, false), (false, true), (true, true)] {
             assert_eq!(
-                save_description(&named, true, 7, converts, has_energy),
+                save_description(&named, true, 7, &with_parts(converts, has_energy, false)),
                 "Saved from the gameofme app. Started from chain, then edited by hand. App \
                  seed 7."
             );

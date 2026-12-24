@@ -890,6 +890,7 @@ mod tests {
                 min_cycles: min_cycles as u64,
                 energy: None,
             }),
+            adaptation: None,
         }
     }
 

@@ -7,7 +7,7 @@
 //! here writes to the simulation or the controls.
 
 use bevy::prelude::*;
-use gameofme_sim::RuleSet;
+use gameofme_sim::{Adaptation, AdaptationStatus, RuleSet};
 
 use crate::controls::{Controls, Origin, display_name, printable_ascii};
 use crate::edit::{ParamField, Target};
@@ -149,11 +149,37 @@ fn status_style(status: &str) -> SpanStyle {
     }
 }
 
+/// The live line of the adaptation block: the last reading and the bias in force, both to two
+/// decimals, and `at limit` when the bias can go no further.
+///
+/// A `bias_limit` of 0 means the controller only measures. Its bias is then always at the
+/// limit, which says nothing about the target being out of reach, so it is not marked.
+fn adaptation_line(adaptation: &Adaptation, status: AdaptationStatus) -> String {
+    let reading = match status.reading {
+        Some(reading) => format!("now {reading:.2}"),
+        None => "no reading yet".to_owned(),
+    };
+    let mut bias = format!("{:+.2}", status.bias);
+    // A bias that rounds to zero has no sign worth showing, and -0.0 is a possible value.
+    if bias == "-0.00" {
+        bias = "+0.00".to_owned();
+    }
+    let limit = adaptation.bias_limit;
+    let mark = if limit > 0.0 && status.bias.abs() >= limit {
+        "  at limit"
+    } else {
+        ""
+    };
+    format!("{reading}   bias {bias}{mark}")
+}
+
 /// Builds what the panel shows from the app's state. Pure: the same state and controls give
 /// the same model.
 ///
 /// The step count is part of the model only while paused, so a running simulation leaves
-/// the model unchanged from frame to frame.
+/// the model unchanged from frame to frame. The one exception is the live line of a rule set
+/// with an adaptation, below: it changes when a reading does, so at most once every
+/// [`Adaptation::every`] steps.
 ///
 /// A rule set with conversions has a read-only block after the parameters: the contact
 /// radius, then at most [`CONVERSIONS_SHOWN`] rules as `by + from -> to   p probability` in
@@ -168,6 +194,10 @@ fn status_style(status: &str) -> SpanStyle {
 /// energy rules every conversion line also ends in `  gain <value>`, zero included. The
 /// block shows the table, never the particles' energies. Without energy rules nothing is
 /// added and the conversion lines are as they are without them.
+///
+/// A rule set with an adaptation has a third read-only block, of two lines: the band to hold,
+/// and what the controller last measured and did ([`adaptation_line`]). The matrix above
+/// stays the authored one, without the bias. Without an adaptation nothing is added.
 pub fn panel_model(state: &SimState, controls: &Controls) -> PanelModel {
     use SpanStyle::{Dim, Negative, Plain, Positive, Species};
 
@@ -314,6 +344,19 @@ pub fn panel_model(state: &SimState, controls: &Controls) -> PanelModel {
         if more > 0 {
             model.push(&format!("   + {more} more\n"), Plain);
         }
+    }
+
+    // The adaptation, read-only too: the band, then the controller's state.
+    if let (Some(adaptation), Some(status)) = (rules.adaptation(), state.sim.adaptation()) {
+        model.push(
+            &format!(
+                "adaptation  clustered {} to {}\n   {}\n",
+                adaptation.low,
+                adaptation.high,
+                adaptation_line(adaptation, status)
+            ),
+            Plain,
+        );
     }
 
     // The status line, a span of its own even when empty styles match.
