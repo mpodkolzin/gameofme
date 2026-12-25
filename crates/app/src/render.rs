@@ -10,14 +10,71 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::sprite_render::AlphaMode2d;
 use gameofme_sim::Particles;
 
 use crate::simulation::{SimState, SimWrites};
 
-/// Radius of a drawn particle, in world units.
+/// Radius of a particle's solid disc, in world units. The halo reaches further; see [`RINGS`].
 pub const PARTICLE_RADIUS: f32 = 4.0;
-/// Sides of the polygon drawn for a particle. An octagon reads as a disc at this size.
-pub const PARTICLE_SIDES: usize = 8;
+/// Sides of the polygons drawn for a particle. Sixteen still read as round when zoomed in.
+pub const PARTICLE_SIDES: usize = 16;
+
+/// One ring of vertices around a particle's centre. Colours blend smoothly between rings.
+struct Ring {
+    /// Distance from the centre, in particle radii.
+    radius: f32,
+    /// How far the species colour is mixed towards white, 0 to 1.
+    white: f32,
+    /// Opacity, 0 to 1.
+    alpha: f32,
+}
+
+/// White mixed in at the centre of a particle, so it looks lit from within.
+const CENTRE_WHITE: f32 = 0.75;
+
+/// The look of a particle, from the inside out: a solid disc that is bright in the middle
+/// (rings 0 and 1), then a halo that fades to nothing (rings 2 to 5). The disc ends and the
+/// halo starts at the same radius, which keeps the disc's edge crisp.
+const RINGS: [Ring; 6] = [
+    Ring {
+        radius: 0.5,
+        white: 0.2,
+        alpha: 1.0,
+    },
+    Ring {
+        radius: 1.0,
+        white: 0.0,
+        alpha: 1.0,
+    },
+    Ring {
+        radius: 1.0,
+        white: 0.0,
+        alpha: 0.3,
+    },
+    Ring {
+        radius: 1.4,
+        white: 0.0,
+        alpha: 0.07,
+    },
+    Ring {
+        radius: 1.8,
+        white: 0.0,
+        alpha: 0.015,
+    },
+    Ring {
+        radius: 2.4,
+        white: 0.0,
+        alpha: 0.0,
+    },
+];
+
+/// Vertices per particle: the centre, then each ring in turn.
+const PARTICLE_VERTICES: usize = 1 + RINGS.len() * PARTICLE_SIDES;
+/// Indices per particle for the halo: three bands of quads.
+const HALO_INDICES: usize = 3 * 6 * PARTICLE_SIDES;
+/// Indices per particle for the disc: a fan around the centre and one band of quads.
+const DISC_INDICES: usize = (3 + 6) * PARTICLE_SIDES;
 
 /// Linear RGBA for a species: hue = 360 * colour / colours, saturation 0.9, lightness 0.6.
 ///
@@ -30,51 +87,75 @@ pub fn species_colour(colour: u8, colours: usize) -> [f32; 4] {
 /// Vertex buffers for every particle, ready to hand to a triangle-list mesh.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ParticleGeometry {
-    /// `sides` vertices per particle, z = 0.
+    /// [`PARTICLE_VERTICES`] vertices per particle, z = 0.
     pub positions: Vec<[f32; 3]>,
     /// One colour per vertex.
     pub colours: Vec<[f32; 4]>,
-    /// `(sides - 2) * 3` indices per particle.
+    /// Every particle's halo, then every particle's disc.
     pub indices: Vec<u32>,
 }
 
-/// Turns particle state into a polygon per particle.
+/// `rgba` mixed towards white by `white`, with its opacity replaced by `alpha`.
+fn shade([r, g, b, _]: [f32; 4], white: f32, alpha: f32) -> [f32; 4] {
+    let mix = |c: f32| c + (1.0 - c) * white;
+    [mix(r), mix(g), mix(b), alpha]
+}
+
+/// Indices of the quads between ring `inner` and the ring after it, for a particle whose
+/// first vertex is 0.
+fn band(inner: usize) -> impl Iterator<Item = u32> {
+    let vertex = |ring: usize, k: usize| (1 + ring * PARTICLE_SIDES + k % PARTICLE_SIDES) as u32;
+    (0..PARTICLE_SIDES).flat_map(move |k| {
+        let (a, b) = (vertex(inner, k), vertex(inner, k + 1));
+        let (c, d) = (vertex(inner + 1, k), vertex(inner + 1, k + 1));
+        [a, c, d, a, d, b]
+    })
+}
+
+/// Turns particle state into a shaded disc with a halo per particle, as [`RINGS`] describes.
 ///
-/// Vertex `k` of a particle at `p` sits at `p + radius * (cos, sin)(TAU * k / sides)`; the
-/// polygon is a triangle fan around vertex 0. With fewer than 3 sides there are vertices but
-/// no triangles.
-pub fn particle_geometry(
-    particles: &Particles,
-    colours: usize,
-    radius: f32,
-    sides: usize,
-) -> ParticleGeometry {
+/// Triangles are drawn in index order, so listing all the halos before all the discs keeps a
+/// halo from ever veiling a neighbour's disc.
+pub fn particle_geometry(particles: &Particles, colours: usize, radius: f32) -> ParticleGeometry {
     let count = particles.len();
-    let triangles = sides.saturating_sub(2);
     let mut geometry = ParticleGeometry {
-        positions: Vec::with_capacity(count * sides),
-        colours: Vec::with_capacity(count * sides),
-        indices: Vec::with_capacity(count * triangles * 3),
+        positions: Vec::with_capacity(count * PARTICLE_VERTICES),
+        colours: Vec::with_capacity(count * PARTICLE_VERTICES),
+        indices: Vec::with_capacity(count * (HALO_INDICES + DISC_INDICES)),
     };
-    let offsets: Vec<(f32, f32)> = (0..sides)
-        .map(|k| {
-            let angle = TAU * k as f32 / sides as f32;
-            (radius * angle.cos(), radius * angle.sin())
-        })
-        .collect();
+    let circle: [(f32, f32); PARTICLE_SIDES] = std::array::from_fn(|k| {
+        let (sin, cos) = (TAU * k as f32 / PARTICLE_SIDES as f32).sin_cos();
+        (radius * cos, radius * sin)
+    });
 
     let species = particles.positions().iter().zip(particles.colours());
-    for (i, (position, &colour)) in species.enumerate() {
+    for (position, &colour) in species {
         let rgba = species_colour(colour, colours);
-        for &(dx, dy) in &offsets {
-            geometry
-                .positions
-                .push([position.x + dx, position.y + dy, 0.0]);
-            geometry.colours.push(rgba);
+        geometry.positions.push([position.x, position.y, 0.0]);
+        geometry.colours.push(shade(rgba, CENTRE_WHITE, 1.0));
+        for ring in &RINGS {
+            let shaded = shade(rgba, ring.white, ring.alpha);
+            for &(dx, dy) in &circle {
+                geometry.positions.push([
+                    position.x + ring.radius * dx,
+                    position.y + ring.radius * dy,
+                    0.0,
+                ]);
+                geometry.colours.push(shaded);
+            }
         }
-        let base = (i * sides) as u32;
-        for k in 1..=triangles as u32 {
-            geometry.indices.extend([base, base + k, base + k + 1]);
+    }
+
+    let sides = PARTICLE_SIDES as u32;
+    let halo: Vec<u32> = (2..5).flat_map(band).collect();
+    let disc: Vec<u32> = (0..sides)
+        .flat_map(|k| [0, 1 + k, 1 + (k + 1) % sides])
+        .chain(band(0))
+        .collect();
+    for part in [halo, disc] {
+        for particle in 0..count {
+            let base = (particle * PARTICLE_VERTICES) as u32;
+            geometry.indices.extend(part.iter().map(|&i| base + i));
         }
     }
     geometry
@@ -110,7 +191,7 @@ fn spawn_scene(
         Transform::from_xyz(w / 2.0, h / 2.0, -1.0),
     ));
 
-    // `from_color` gives an opaque material; white leaves the vertex colours unchanged.
+    // White leaves the vertex colours unchanged; blending lets the halos fade out.
     // `NoFrustumCulling` saves recomputing the bounding box of a mesh that changes each frame.
     commands.spawn((
         ParticleMesh,
@@ -118,7 +199,11 @@ fn spawn_scene(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         ))),
-        MeshMaterial2d(materials.add(ColorMaterial::from_color(Color::WHITE))),
+        MeshMaterial2d(materials.add(ColorMaterial {
+            color: Color::WHITE,
+            alpha_mode: AlphaMode2d::Blend,
+            ..default()
+        })),
         NoFrustumCulling,
     ));
 }
@@ -135,7 +220,6 @@ fn update_particle_mesh(
         state.sim.particles(),
         state.sim.rules().colours(),
         PARTICLE_RADIUS,
-        PARTICLE_SIDES,
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, geometry.positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, geometry.colours);
@@ -145,7 +229,6 @@ fn update_particle_mesh(
 #[cfg(test)]
 mod tests {
     use bevy::mesh::VertexAttributeValues;
-    use bevy::sprite_render::AlphaMode2d;
     use bevy::time::TimeUpdateStrategy;
 
     use super::*;
@@ -206,75 +289,76 @@ mod tests {
 
     #[test]
     fn geometry_has_the_expected_lengths() {
-        let particles = sample(37);
-        for sides in [3, 8, 12] {
-            let g = particle_geometry(&particles, 6, 4.0, sides);
-            assert_eq!(g.positions.len(), 37 * sides);
-            assert_eq!(g.colours.len(), 37 * sides);
-            assert_eq!(g.indices.len(), 37 * (sides - 2) * 3);
+        let g = particle_geometry(&sample(37), 6, 4.0);
+        assert_eq!(g.positions.len(), 37 * PARTICLE_VERTICES);
+        assert_eq!(g.colours.len(), 37 * PARTICLE_VERTICES);
+        assert_eq!(g.indices.len(), 37 * (HALO_INDICES + DISC_INDICES));
+    }
+
+    #[test]
+    fn every_triangle_belongs_to_one_particle_and_is_counter_clockwise() {
+        let g = particle_geometry(&sample(37), 6, 4.0);
+        for triangle in g.indices.chunks(3) {
+            let particle = triangle[0] as usize / PARTICLE_VERTICES;
+            assert!(particle < 37);
+            for &i in triangle {
+                assert_eq!(i as usize / PARTICLE_VERTICES, particle);
+            }
+            let [a, b, c] = [0, 1, 2].map(|i| g.positions[triangle[i] as usize]);
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            assert!(area > 0.0, "area {area}");
         }
     }
 
     #[test]
-    fn geometry_indices_stay_inside_the_vertex_buffer() {
-        let g = particle_geometry(&sample(37), 6, 4.0, 8);
-        let vertices = g.positions.len() as u32;
-        assert!(g.indices.iter().all(|&index| index < vertices));
+    fn all_halos_are_drawn_before_any_disc() {
+        let g = particle_geometry(&sample(37), 6, 4.0);
+        let (halos, discs) = g.indices.split_at(37 * HALO_INDICES);
+        assert!(halos.iter().all(|&i| g.colours[i as usize][3] < 1.0));
+        assert!(discs.iter().all(|&i| g.colours[i as usize][3] == 1.0));
     }
 
     #[test]
-    fn geometry_triangles_fan_around_each_particles_first_vertex() {
-        let g = particle_geometry(&sample(3), 6, 4.0, 8);
-        assert_eq!(&g.indices[..6], &[0, 1, 2, 0, 2, 3]);
-        assert_eq!(&g.indices[15..21], &[0, 6, 7, 8, 9, 10]);
-        for (particle, chunk) in g.indices.chunks(18).enumerate() {
-            let base = particle as u32 * 8;
-            assert!(chunk.iter().all(|&i| (base..base + 8).contains(&i)));
-        }
-    }
-
-    #[test]
-    fn geometry_vertices_sit_on_a_circle_around_the_particle() {
+    fn geometry_vertices_sit_on_rings_around_the_particle() {
         let particles = sample(37);
         let radius = 4.0;
-        let g = particle_geometry(&particles, 6, radius, 8);
-        for (i, p) in particles.positions().iter().enumerate() {
-            for vertex in &g.positions[i * 8..(i + 1) * 8] {
-                let distance = (vertex[0] - p.x).hypot(vertex[1] - p.y);
-                assert!((distance - radius).abs() < 1e-3, "distance {distance}");
-                assert_eq!(vertex[2], 0.0);
+        let g = particle_geometry(&particles, 6, radius);
+        for (p, vertices) in particles
+            .positions()
+            .iter()
+            .zip(g.positions.chunks(PARTICLE_VERTICES))
+        {
+            assert_eq!(vertices[0], [p.x, p.y, 0.0]);
+            for (ring, circle) in RINGS.iter().zip(vertices[1..].chunks(PARTICLE_SIDES)) {
+                for vertex in circle {
+                    let distance = (vertex[0] - p.x).hypot(vertex[1] - p.y);
+                    assert!((distance - ring.radius * radius).abs() < 1e-3);
+                }
             }
-            // Vertex 0 is at angle 0.
-            assert_eq!(g.positions[i * 8], [p.x + radius, p.y, 0.0]);
         }
     }
 
     #[test]
-    fn geometry_vertex_colours_match_the_species() {
+    fn disc_edge_has_the_species_colour_and_the_halo_fades_out() {
         let particles = sample(37);
-        let g = particle_geometry(&particles, 6, 4.0, 8);
-        for (i, &colour) in particles.colours().iter().enumerate() {
-            for rgba in &g.colours[i * 8..(i + 1) * 8] {
-                assert_eq!(*rgba, species_colour(colour, 6));
-            }
+        let g = particle_geometry(&particles, 6, 4.0);
+        for (&colour, vertices) in particles
+            .colours()
+            .iter()
+            .zip(g.colours.chunks(PARTICLE_VERTICES))
+        {
+            // Ring 1 is the edge of the disc: the colour the panel shows for the species.
+            let edge = &vertices[1 + PARTICLE_SIDES..1 + 2 * PARTICLE_SIDES];
+            assert!(edge.iter().all(|&c| c == species_colour(colour, 6)));
+            let rim = &vertices[PARTICLE_VERTICES - PARTICLE_SIDES..];
+            assert!(rim.iter().all(|c| c[3] == 0.0));
         }
     }
 
     #[test]
     fn geometry_of_no_particles_is_empty() {
-        let g = particle_geometry(&Particles::default(), 6, 4.0, 8);
+        let g = particle_geometry(&Particles::default(), 6, 4.0);
         assert_eq!(g, ParticleGeometry::default());
-    }
-
-    #[test]
-    fn geometry_with_too_few_sides_has_no_triangles() {
-        let particles = sample(5);
-        for sides in 0..3 {
-            let g = particle_geometry(&particles, 6, 4.0, sides);
-            assert_eq!(g.positions.len(), 5 * sides);
-            assert_eq!(g.colours.len(), 5 * sides);
-            assert!(g.indices.is_empty());
-        }
     }
 
     fn headless(particles: usize) -> App {
@@ -315,8 +399,11 @@ mod tests {
         app.update();
         app.update();
         let mesh = particle_mesh(&mut app);
-        assert_eq!(mesh.count_vertices(), 50 * 8);
-        assert_eq!(mesh.indices().map(|indices| indices.len()), Some(50 * 18));
+        assert_eq!(mesh.count_vertices(), 50 * PARTICLE_VERTICES);
+        assert_eq!(
+            mesh.indices().map(|indices| indices.len()),
+            Some(50 * (HALO_INDICES + DISC_INDICES))
+        );
     }
 
     #[test]
@@ -329,7 +416,7 @@ mod tests {
         let mesh = particle_mesh(&mut app);
         let state = app.world().resource::<SimState>();
         assert_eq!(state.sim.step_count(), 4);
-        let expected = particle_geometry(state.sim.particles(), 6, PARTICLE_RADIUS, PARTICLE_SIDES);
+        let expected = particle_geometry(state.sim.particles(), 6, PARTICLE_RADIUS);
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
@@ -358,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn particle_material_is_opaque_white() {
+    fn particle_material_is_white_and_blended() {
         let mut app = headless(50);
         app.update();
         let world = app.world_mut();
@@ -370,9 +457,9 @@ mod tests {
             .clone();
         let materials = world.resource::<Assets<ColorMaterial>>();
         let material = materials.get(&handle).expect("the material asset exists");
-        // White leaves the vertex colours unchanged; opaque needs no blending.
+        // White leaves the vertex colours unchanged; the halos need blending.
         assert_eq!(material.color, Color::WHITE);
-        assert_eq!(material.alpha_mode, AlphaMode2d::Opaque);
+        assert_eq!(material.alpha_mode, AlphaMode2d::Blend);
         assert!(material.texture.is_none());
     }
 }

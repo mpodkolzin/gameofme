@@ -803,6 +803,9 @@ Queue (add a line when a task finishes; remove it when it has been checked):
   readable and does the panel still fit with conversions and energy shown; does its live line, at up
   to 12 changes a second with `every = 5`, distract; does the picture jerk as the bias changes; does
   a nudge keep the bias?
+- Particle look, window (`crates/app/src/render.rs`): dots are shaded discs with a halo. The user
+  looked on 2026-12-25 and approved the look. Not reported: do six colours stay distinct in dense
+  clusters, and does the frame rate hold at 1,000 particles?
 - Milestone 7, window: `cycle` and `chain`, and the panel's energy block and a save. The
   questions are in section 13.4 of the same document.
 
