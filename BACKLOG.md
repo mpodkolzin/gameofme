@@ -705,18 +705,19 @@ over generations. Decide between a fixed fitness function and novelty search.
   driven by plain code and evolution with an agent in the loop proposing mutations.
 - **Harness feature:** scripted workflows and scheduled runs.
 
-Designed on 2026-12-24 in `docs/design/09-evolution.md`; nothing is built. The user has seen a
-summary and has not yet approved the design or answered its questions.
+Designed on 2026-12-24 in `docs/design/09-evolution.md`. The user approved it on 2026-12-25 with
+every default of its section 1.
 
 To do, in order:
 
-- [ ] User: answer the decisions in section 1 of the design. Defaults proposed: group motion as
-  the measure; success is beating at least 3 of `chasers`, `herds`, `drifters` and `boil` on
-  held-out seeds; winners enter as a separate `evolved-*` kind, up to 3, which also changes two
-  name lists in the app's tests; the agent-against-code comparison runs in this milestone, after
-  the plain-code result. Also open: how the night run is started, and whether to allow its
-  script in `.claude/settings.json`.
-- [ ] Tasks 1 and 2 (group metrics in the core and the runner), then a review.
+- [x] User: the decisions in section 1 of the design. Group motion is the measure; success is
+  beating at least 3 of `chasers`, `herds`, `drifters` and `boil` on held-out seeds; up to 3
+  winners enter as `evolved-*`, which also changes two name lists in the app's tests; the
+  agent-against-code comparison runs after the plain-code result. The user starts the night run
+  by hand, so its script is not added to `.claude/settings.json`.
+- [ ] Tasks 1 and 2 (group metrics in the core and the runner): built and reviewed on
+  2026-12-25. The review found no bug in the measurement; its five small findings (tests, docs,
+  one unused setting) are being fixed together with task 3.
 - [ ] Tasks 3 to 7 (measure, genome, archive, store, confirm and holdout, night script).
 - [ ] Tasks 8 and 9 (the night run, a look at the elites, the library entries).
 - [ ] Tasks 10 to 12 (agent arm, comparison, closing the records).
@@ -725,8 +726,8 @@ To do, in order:
 Loose ends from before this milestone:
 
 - [ ] The batch verification started on 2026-12-23 is unfinished and its queue is still full.
-  `crates/sim/tests/verifier_m8_adaptation.rs` comes from it and is uncommitted; check that it
-  is complete and passes before committing it.
+  `crates/sim/tests/verifier_m8_adaptation.rs` comes from it; checked on 2026-12-25, it is
+  complete, passes and is committed.
 - [ ] The harness log server failed to connect on 2026-12-24, so that session logged nothing
   there, including no handoff.
 

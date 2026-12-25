@@ -1,6 +1,7 @@
 # Milestone 9 design: evolution of rule sets
 
-Status: designed 2026-12-24 against `ed42ac9`. Nothing is built.
+Status: designed 2026-12-24 against `ed42ac9`. Approved by the user on 2026-12-25 with every default
+in section 1; for question 6 that means no permission entry, since the user starts the night run.
 
 How claims are marked: **[M]** measured for this design with a throwaway prototype, **[R]** read in the repository, **[A]** assumed or estimated.
 
@@ -48,7 +49,7 @@ All figures are run means per seed, at the runner's defaults (1,000 particles, 1
 **Two metrics must be added.** Neither exists today.
 
 ```text
-For each cluster c with n >= 2 members and mean velocity V:
+For each cluster c (n members, at least `min_cluster_size`, 10 by default) with mean velocity V:
     own  = (sum of |v|^2 over its members) / n
     part = (n * |V|^2 - own) / (1 - 1/n)      expected 0 for independent, zero-mean velocities
 group_motion = max(0, sum of part over clusters) / (sum of |v|^2 over ALL particles)
