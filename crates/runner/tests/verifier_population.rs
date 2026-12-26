@@ -593,6 +593,7 @@ fn seed_run(seed: u64, survived: bool, colours: &[(f64, u64)]) -> SeedRun {
             energy: None,
         }),
         adaptation: None,
+        groups: None,
     }
 }
 

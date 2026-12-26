@@ -724,6 +724,7 @@ fn hand_built_report() -> Report {
             },
             population: None,
             adaptation: None,
+            groups: None,
         }],
     }
 }

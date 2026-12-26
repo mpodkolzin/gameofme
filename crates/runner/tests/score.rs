@@ -186,6 +186,7 @@ fn neither_the_threads_nor_the_settings_without_effect_change_the_report() {
         sample_every: 0,
         population_every: Some(0),
         adaptation_trace: true,
+        group_metrics: true,
         ..at
     };
     other.metrics.link_radius = f32::NAN;

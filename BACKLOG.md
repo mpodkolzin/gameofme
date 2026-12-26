@@ -715,10 +715,13 @@ To do, in order:
   winners enter as `evolved-*`, which also changes two name lists in the app's tests; the
   agent-against-code comparison runs after the plain-code result. The user starts the night run
   by hand, so its script is not added to `.claude/settings.json`.
-- [ ] Tasks 1 and 2 (group metrics in the core and the runner): built and reviewed on
-  2026-12-25. The review found no bug in the measurement; its five small findings (tests, docs,
-  one unused setting) are being fixed together with task 3.
-- [ ] Tasks 3 to 7 (measure, genome, archive, store, confirm and holdout, night script).
+- [x] Tasks 1 and 2 (group metrics in the core and the runner): built and reviewed on
+  2026-12-25; the review's five small findings are fixed.
+- [ ] Tasks 3 to 7 (measure, genome, archive, store, confirm and holdout, night script). Tasks
+  3 and 4 are built and reviewed (2026-12-25; no scoring error found), and the review's findings
+  are fixed. For task 6: `ungated_cell` can fail for a library entry whose quality exists; decide
+  what `holdout` does then. For task 7: measure how long workers sit idle between the four stages
+  of a generation.
 - [ ] Tasks 8 and 9 (the night run, a look at the elites, the library entries).
 - [ ] Tasks 10 to 12 (agent arm, comparison, closing the records).
 - [ ] Add the lines of the design's section 10 to the batch queue as the tasks finish.

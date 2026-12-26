@@ -142,6 +142,11 @@ I found no earlier use of the 5001, 6001, 6101 or 7001 ranges. The prototype spe
 - It lands in the same cell as the entry.
 - Its **lowest** seed quality is above the entry's **mean** seed quality.
 
+The library entries are run on every seed and for both lengths with no early exit, and their mean
+quality and cell are taken whether or not they pass the gates. An entry that fails a gate on a
+held-out seed therefore still sets the bar; the failure is reported beside it. (Settled on
+2026-12-25, after the review of tasks 3 and 4 and before any held-out run.)
+
 **Milestone done when:**
 
 - The night run finished unattended.
@@ -171,6 +176,9 @@ The genome **is** a `RuleSet`. There is no second representation.
 - **Founder** (all of generation 1, then 10% of each generation): random colour count, random matrix, friction drawn at random, other parameters at their defaults.
 - **Mutation:** a parent chosen uniformly from the occupied cells. Each weight changes with probability max(0.15, 3 / number of weights), by a bell-shaped step of 0.25. Each parameter changes with probability 0.3.
 - **Recombination** (20% of children, when a second parent with the same colour count exists): each matrix **row** comes whole from one parent, parameters likewise, then mutation. A row is how one colour behaves, so it is the natural unit.
+- **Order of the radii:** when `r_peak` and `r_attract` cross, the one that was mutated gives way; if
+  both were, or after recombination, a fair draw picks which. Always raising `r_attract` drifted
+  towards longer range (review, 2026-12-25).
 - **Always valid:** clamp, round, then restore the order of the radii. Build with `RuleSet::new`. A refusal is a bug, and a property test covers it.
 - The bell shape is a sum of 12 uniform draws, so no `exp` or `ln` is needed.
 
@@ -235,7 +243,8 @@ Each stage is a list of (candidate, seed) jobs taken by the worker threads. Each
 ### 5.2 Determinism
 
 - Each candidate's `Rng` is derived from (run seed, generation, index), so no generator state is carried between generations.
-- Every candidate is compared with the archive as it stood at the **start** of the generation. Results are then inserted in index order, and a tie keeps the incumbent.
+- Every candidate is compared with the archive as it stood at the **start** of the generation. Results are then inserted in index order, and a tie keeps the incumbent. A candidate whose lowest
+  quality is 0 never enters, even into an empty cell.
 - Result files contain no times and no job count. Progress and timing go to stderr.
 - The existing limit stays: identical results are promised for the same build on the same machine only.
 

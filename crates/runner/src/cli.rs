@@ -45,6 +45,10 @@ Steps a rule file over several seeds and prints metrics as one JSON document.
   --adaptation-trace  for a rule file with an [adaptation] table, also report every
                       reading of the controller and the bias after it; at most
                       100000 readings per seed; no effect on other rule files
+  --group-metrics     also report per run, as means over the samples: group_motion, the
+                      share of all kinetic energy carried by clusters moving as wholes
+                      (0 to 1), and at_speed_cap, the share of particles at 0.99 of
+                      max_speed or faster
   --score-starts LIST
                       score the controller in RULE_FILE over these rule files,
                       comma-separated, and print a score document instead; see below
@@ -67,8 +71,9 @@ The document has \"kind\": \"adaptation-score\", and:
            readings with the bias at its limit
 At least 10 readings of the controller must fall on or after --burn-in, so give --burn-in
 when --steps is 1000 or less. The start files must be different files with different names.
-It does not go with --sample-every, --link-radius, --min-cluster, --population-every or
---adaptation-trace, which have no effect on a score. A path cannot contain a comma.
+It does not go with --sample-every, --link-radius, --min-cluster, --population-every,
+--adaptation-trace or --group-metrics, which have no effect on a score. A path cannot
+contain a comma.
 
 A flag takes its value as `--flag value` or `--flag=value`. --steps 0 measures the spawn.
 The output is the same bytes for the same build, machine, arguments and file.
@@ -104,6 +109,8 @@ pub struct Options {
     pub population_every: Option<u64>,
     /// `--adaptation-trace`.
     pub adaptation_trace: bool,
+    /// `--group-metrics`.
+    pub group_metrics: bool,
     /// `--score-starts`, split at the commas, in the order written.
     pub score_starts: Option<Vec<PathBuf>>,
     /// `--pretty`.
@@ -269,6 +276,7 @@ fn settings_from(options: &Options, file_metrics: Option<MetricsConfig>) -> RunS
         .unwrap_or_else(|| default_jobs(settings.seeds.len()));
     settings.population_every = options.population_every;
     settings.adaptation_trace = options.adaptation_trace;
+    settings.group_metrics = options.group_metrics;
     settings
 }
 
@@ -319,15 +327,21 @@ const VALUE_FLAGS: [&str; 11] = [
 ];
 
 /// The flags that take no value.
-const SWITCHES: [&str; 3] = ["--adaptation-trace", "--pretty", "--help"];
+const SWITCHES: [&str; 4] = [
+    "--adaptation-trace",
+    "--group-metrics",
+    "--pretty",
+    "--help",
+];
 
 /// The flags that have no effect on a score, and so are refused next to `--score-starts`.
-const NOT_WITH_SCORE: [&str; 5] = [
+const NOT_WITH_SCORE: [&str; 6] = [
     "--sample-every",
     "--link-radius",
     "--min-cluster",
     "--population-every",
     "--adaptation-trace",
+    "--group-metrics",
 ];
 
 /// Parses the arguments (without the program name).
@@ -361,6 +375,7 @@ pub fn parse_args(args: &[OsString]) -> Result<Command, String> {
         jobs: None,
         population_every: None,
         adaptation_trace: false,
+        group_metrics: false,
         score_starts: None,
         pretty: false,
     };
@@ -411,6 +426,7 @@ pub fn parse_args(args: &[OsString]) -> Result<Command, String> {
             // `--help` returned above; `--help=x` was rejected just now.
             match flag {
                 "--adaptation-trace" => options.adaptation_trace = true,
+                "--group-metrics" => options.group_metrics = true,
                 "--pretty" => options.pretty = true,
                 _ => unreachable!("every switch is handled"),
             }
@@ -599,6 +615,7 @@ mod tests {
                 jobs: None,
                 population_every: None,
                 adaptation_trace: false,
+                group_metrics: false,
                 score_starts: None,
                 pretty: false,
             }
@@ -620,6 +637,7 @@ mod tests {
             jobs: Some(2),
             population_every: Some(25),
             adaptation_trace: true,
+            group_metrics: true,
             score_starts: None,
             pretty: true,
         };
@@ -646,6 +664,7 @@ mod tests {
             "--population-every",
             "25",
             "--adaptation-trace",
+            "--group-metrics",
             "--pretty",
         ]);
         assert_eq!(spaced, expected);
@@ -663,6 +682,7 @@ mod tests {
             "--jobs=2",
             "--population-every=25",
             "--adaptation-trace",
+            "--group-metrics",
         ]);
         assert_eq!(inline, expected);
     }
@@ -826,6 +846,14 @@ mod tests {
             (
                 &["a.toml", "--adaptation-trace", "--adaptation-trace"],
                 &["--adaptation-trace", "more than once"],
+            ),
+            (
+                &["a.toml", "--group-metrics=1"],
+                &["--group-metrics", "takes no value"],
+            ),
+            (
+                &["a.toml", "--group-metrics", "--group-metrics"],
+                &["--group-metrics", "more than once"],
             ),
             (&["a.toml", "--stpes", "5"], &["unknown flag", "'--stpes'"]),
             (&["a.toml", "-h"], &["unknown flag", "'-h'"]),
@@ -994,13 +1022,19 @@ mod tests {
     }
 
     #[test]
-    fn the_two_switches_are_independent() {
+    fn the_switches_are_independent() {
         let traced = options(&["a.toml", "--adaptation-trace"]);
         assert_eq!((traced.adaptation_trace, traced.pretty), (true, false));
         assert!(settings_from(&traced, None).adaptation_trace);
         let pretty = options(&["a.toml", "--pretty"]);
         assert_eq!((pretty.adaptation_trace, pretty.pretty), (false, true));
         assert!(!settings_from(&pretty, None).adaptation_trace);
+        for other in [&traced, &pretty] {
+            assert!(!other.group_metrics && !settings_from(other, None).group_metrics);
+        }
+        let grouped = options(&["a.toml", "--group-metrics"]);
+        assert_eq!((grouped.adaptation_trace, grouped.pretty), (false, false));
+        assert!(grouped.group_metrics && settings_from(&grouped, None).group_metrics);
     }
 
     #[test]

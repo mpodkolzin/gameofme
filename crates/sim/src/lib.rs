@@ -51,7 +51,10 @@ mod world;
 pub use adaptation::{Adaptation, AdaptationStatus};
 pub use error::SimError;
 pub use grid::SpatialGrid;
-pub use metrics::{Metrics, MetricsConfig, colour_counts, mean_energy, measure, size_histogram};
+pub use metrics::{
+    GroupMetrics, Metrics, MetricsConfig, colour_counts, mean_energy, measure, measure_groups,
+    size_histogram,
+};
 pub use neighbours::{AllPairs, NeighbourSearch};
 pub use particles::Particles;
 pub use rng::Rng;

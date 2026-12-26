@@ -11,4 +11,5 @@ path = "src/main.rs"
 gameofme-sim = { path = "../sim" }
 gameofme-rules = { path = "../rules" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: without it a stored f64 can read back with a different last bit.
+serde_json = { version = "1", features = ["float_roundtrip"] }

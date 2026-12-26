@@ -34,6 +34,7 @@
 
 pub mod adaptation;
 pub mod cli;
+pub mod evolution;
 pub mod population;
 
 use std::fmt;
@@ -43,7 +44,7 @@ use std::thread;
 
 use gameofme_sim::{
     Metrics, MetricsConfig, RuleSet, SimError, Simulation, World, colour_counts, mean_energy,
-    measure, size_histogram,
+    measure, measure_groups, size_histogram,
 };
 use serde::Serialize;
 
@@ -130,6 +131,12 @@ pub struct RunSettings {
     /// [`validate`](RunSettings::validate) cannot check that, because the interval is in the
     /// rule set. No effect on a rule set without an adaptation. Default `false`.
     pub adaptation_trace: bool,
+    /// Whether each run also reports its group motion and the share of particles at the
+    /// speed cap, as [`SeedRun::groups`]. They are measured at the same samples and with the
+    /// same cluster definition as the other metrics, at the cost of one more neighbour
+    /// search per sample. Default `false`, which leaves the report and its JSON as they are
+    /// without this setting.
+    pub group_metrics: bool,
 }
 
 impl RunSettings {
@@ -157,6 +164,7 @@ impl RunSettings {
             jobs,
             population_every: None,
             adaptation_trace: false,
+            group_metrics: false,
         }
     }
 
@@ -536,6 +544,18 @@ pub struct PopulationEnergy {
     pub mean: Vec<Vec<f64>>,
 }
 
+/// The group figures of one seed's run: the mean of each over the run's samples. See
+/// [`RunSettings::group_metrics`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct GroupFigures {
+    /// Mean over the samples of [`GroupMetrics::group_motion`](gameofme_sim::GroupMetrics):
+    /// the share of all kinetic energy carried by clusters moving as wholes.
+    pub group_motion: f64,
+    /// Mean over the samples of [`GroupMetrics::at_speed_cap`](gameofme_sim::GroupMetrics):
+    /// the share of particles at 0.99 of the speed cap or faster.
+    pub at_speed_cap: f64,
+}
+
 /// One seed's result.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SeedRun {
@@ -553,6 +573,10 @@ pub struct SeedRun {
     /// set has an adaptation ([`RuleSet::adaptation`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adaptation: Option<AdaptationFigures>,
+    /// The group motion and speed-cap figures; `None`, and absent from the JSON, unless
+    /// [`RunSettings::group_metrics`] is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<GroupFigures>,
 }
 
 /// The six metrics across seeds, and the histogram averaged over seeds.
@@ -685,6 +709,8 @@ impl Report {
 /// - Adaptation, only when the rule set has one ([`RuleSet::adaptation`]): per seed, the
 ///   figures of [`adaptation::figures`] over the controller's readings, and the readings
 ///   themselves when [`RunSettings::adaptation_trace`] is set. Nothing is added across seeds.
+/// - Groups, only when [`RunSettings::group_metrics`] is set: per seed, [`GroupFigures`], the
+///   means of [`measure_groups`] over the same samples. Nothing is added across seeds.
 ///
 /// Means are a sum in index order divided by the count, and deviations a second pass over
 /// the squared differences, so one sample or one seed gives a deviation of exactly 0.
@@ -816,6 +842,9 @@ fn run_seed(
     let mut samples: [Vec<f64>; METRICS] =
         std::array::from_fn(|_| Vec::with_capacity(sample_steps.len()));
     let mut bin_totals: Vec<u64> = Vec::new();
+    // One value per sample, and empty unless the settings ask for the group figures.
+    let mut group_motion: Vec<f64> = Vec::new();
+    let mut at_speed_cap: Vec<f64> = Vec::new();
     let mut population = settings.population_every.map(|every| {
         let records = settings.population_record_count() as usize;
         Population {
@@ -889,6 +918,11 @@ fn run_seed(
         for (series, value) in samples.iter_mut().zip(values(&metrics)) {
             series.push(value);
         }
+        if settings.group_metrics {
+            let groups = measure_groups(&sim, &settings.metrics);
+            group_motion.push(groups.group_motion);
+            at_speed_cap.push(groups.at_speed_cap);
+        }
         // The histogram's length depends only on the particle count, so the bins line up.
         let bins = size_histogram(&metrics.component_sizes, metrics.particles);
         if index == 0 {
@@ -919,6 +953,11 @@ fn run_seed(
         let mut figures = adaptation::figures(adaptation, &trace, settings.burn_in);
         figures.trace = settings.adaptation_trace.then_some(trace);
         figures
+    });
+
+    let groups = settings.group_metrics.then(|| GroupFigures {
+        group_motion: spread(&group_motion).mean,
+        at_speed_cap: spread(&at_speed_cap).mean,
     });
 
     let count = sample_steps.len() as f64;
@@ -952,6 +991,7 @@ fn run_seed(
         },
         population,
         adaptation,
+        groups,
     })
 }
 

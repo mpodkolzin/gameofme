@@ -891,6 +891,7 @@ mod tests {
                 energy: None,
             }),
             adaptation: None,
+            groups: None,
         }
     }
 

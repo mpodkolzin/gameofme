@@ -150,6 +150,129 @@ pub fn measure<N: NeighbourSearch>(sim: &Simulation<N>, config: &MetricsConfig) 
     }
 }
 
+/// A particle is at the speed cap from this share of `max_speed` upwards.
+const AT_CAP: f64 = 0.99;
+
+/// How much of the motion of one state is clusters moving as wholes, from
+/// [`measure_groups`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroupMetrics {
+    /// The share of all kinetic energy carried by clusters moving as wholes, in [0, 1]: near
+    /// 0 when the particles of each cluster move independently, 1 when every moving particle
+    /// is in a cluster and shares its velocity.
+    ///
+    /// A cluster of `n` particles with mean velocity `V` contributes
+    /// `(n * |V|² - own) / (1 - 1/n)`, where `own` is the mean of `|v|²` over its members.
+    /// Subtracting `own` removes what `n` independent velocities of mean zero give by chance,
+    /// so such a cluster contributes 0 on average. The value is the sum over the clusters,
+    /// raised to 0 if it is negative, over the sum of `|v|²` over all particles. It is 0 when
+    /// nothing moves.
+    ///
+    /// Each state is raised to 0 on its own, before a caller such as the runner averages over
+    /// samples, so the mean over many samples of pure noise is slightly above 0.
+    pub group_motion: f64,
+    /// The share of particles that move at 0.99 of the rule set's `max_speed` or faster. A
+    /// particle at rest never counts, also when `max_speed` is 0.
+    pub at_speed_cap: f64,
+}
+
+/// Measures the group motion of the current state of `sim`.
+///
+/// The clusters are those of [`measure`] under the same `config`: components with at least
+/// `min_cluster_size` particles. A component of one particle is never a group here, even
+/// when `min_cluster_size` is below 2, because the correction for chance needs two.
+///
+/// Everything is computed in `f64` and summed in index order, so the values depend on the
+/// order of the particles only in their last bits. Both are 0 when there are no particles.
+/// The cost is that of [`measure`]: one neighbour search with the link radius.
+///
+/// # Panics
+///
+/// Panics if the simulation holds more than `u32::MAX` particles, as [`measure`] does.
+///
+/// # Example
+///
+/// ```
+/// use gameofme_sim::{
+///     MetricsConfig, Params, Particles, RuleSet, SimError, Simulation, Vec2, World,
+///     measure_groups,
+/// };
+///
+/// // Two particles close together, moving the same way.
+/// let particles = Particles::new(
+///     vec![Vec2::new(100.0, 100.0), Vec2::new(104.0, 100.0)],
+///     vec![Vec2::new(30.0, 0.0); 2],
+///     vec![0; 2],
+/// )?;
+/// let rules = RuleSet::new(1, vec![0.0], Params::default())?;
+/// let sim = Simulation::new(World::new(400.0, 300.0)?, rules, particles, 1.0 / 60.0)?;
+///
+/// let pairs = MetricsConfig { link_radius: 5.0, min_cluster_size: 2 };
+/// assert_eq!(measure_groups(&sim, &pairs).group_motion, 1.0);
+/// # Ok::<(), SimError>(())
+/// ```
+pub fn measure_groups<N: NeighbourSearch>(
+    sim: &Simulation<N>,
+    config: &MetricsConfig,
+) -> GroupMetrics {
+    /// The sums over the members of one component.
+    #[derive(Clone, Copy, Default)]
+    struct Sums {
+        members: usize,
+        vx: f64,
+        vy: f64,
+        squared: f64,
+    }
+
+    let velocities = sim.particles().velocities();
+    let n = velocities.len();
+    if n == 0 {
+        return GroupMetrics {
+            group_motion: 0.0,
+            at_speed_cap: 0.0,
+        };
+    }
+
+    let cap = AT_CAP * f64::from(sim.rules().params().max_speed);
+    let representatives = component_representatives(sim, config.link_radius);
+    let mut components = vec![Sums::default(); n];
+    let mut total = 0.0f64;
+    let mut at_cap = 0usize;
+    for (v, &representative) in velocities.iter().zip(&representatives) {
+        let (vx, vy) = (f64::from(v.x), f64::from(v.y));
+        let squared = vx * vx + vy * vy;
+        total += squared;
+        if squared > 0.0 && squared.sqrt() >= cap {
+            at_cap += 1;
+        }
+        let sums = &mut components[representative as usize];
+        sums.members += 1;
+        sums.vx += vx;
+        sums.vy += vy;
+        sums.squared += squared;
+    }
+
+    let smallest = config.min_cluster_size.max(2);
+    let mut grouped = 0.0f64;
+    for sums in components.iter().filter(|sums| sums.members >= smallest) {
+        let members = sums.members as f64;
+        // n * |V|², from the sum of the velocities instead of their mean.
+        let whole = (sums.vx * sums.vx + sums.vy * sums.vy) / members;
+        let own = sums.squared / members;
+        grouped += (whole - own) / (1.0 - 1.0 / members);
+    }
+
+    GroupMetrics {
+        // Never above 1 in exact arithmetic; the upper clamp only removes rounding.
+        group_motion: if total > 0.0 {
+            (grouped / total).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        at_speed_cap: at_cap as f64 / n as f64,
+    }
+}
+
 /// Counts the components by size. Bin `k` counts the components whose size is in
 /// `[2^k, 2^(k+1))`.
 ///
@@ -222,17 +345,42 @@ pub fn mean_energy(particles: &Particles, colours: usize) -> Vec<f64> {
 /// The size of every connected component under "toroidal distance below `link_radius`",
 /// largest first. The simulation must hold between 1 and `u32::MAX` particles.
 fn component_sizes<N: NeighbourSearch>(sim: &Simulation<N>, link_radius: f32) -> Vec<u32> {
+    let representatives = component_representatives(sim, link_radius);
+    let mut members = vec![0u32; representatives.len()];
+    for representative in representatives {
+        members[representative as usize] += 1;
+    }
+    let mut sizes: Vec<u32> = members.into_iter().filter(|&size| size > 0).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    sizes
+}
+
+/// For each particle, the smallest particle index in its connected component under
+/// "toroidal distance below `link_radius`": two particles are in one component exactly when
+/// their entries are equal.
+///
+/// # Panics
+///
+/// Panics if the simulation holds more than `u32::MAX` particles.
+fn component_representatives<N: NeighbourSearch>(
+    sim: &Simulation<N>,
+    link_radius: f32,
+) -> Vec<u32> {
     let world = sim.world();
     let positions = sim.particles().positions();
     let n = positions.len();
+    assert!(
+        n as u64 <= u32::MAX as u64,
+        "cluster metrics support at most u32::MAX particles"
+    );
 
+    let mut parent: Vec<u32> = (0..n as u32).collect();
     // `!(x > 0.0)` is also true for NaN, which must link nothing.
     let links_nothing = link_radius.is_nan() || link_radius <= 0.0;
     if links_nothing {
-        return vec![1; n];
+        return parent;
     }
 
-    let mut parent: Vec<u32> = (0..n as u32).collect();
     let link_squared = link_radius as f64 * link_radius as f64;
 
     // A simulation keeps its positions inside the world, which is what the grid's contract
@@ -252,13 +400,7 @@ fn component_sizes<N: NeighbourSearch>(sim: &Simulation<N>, link_radius: f32) ->
         });
     }
 
-    let mut members = vec![0u32; n];
-    for i in 0..n as u32 {
-        members[find(&mut parent, i) as usize] += 1;
-    }
-    let mut sizes: Vec<u32> = members.into_iter().filter(|&size| size > 0).collect();
-    sizes.sort_unstable_by(|a, b| b.cmp(a));
-    sizes
+    (0..n as u32).map(|i| find(&mut parent, i)).collect()
 }
 
 /// The representative of `i`'s set, halving the path on the way up.
@@ -658,6 +800,8 @@ mod tests {
             "the state must have structure: {:?}",
             original.component_sizes
         );
+        let original_groups = measure_groups(&sim, &config);
+        assert!(original_groups.group_motion > 0.0, "{original_groups:?}");
 
         let n = sim.particles().len();
         let reversed: Vec<usize> = (0..n).rev().collect();
@@ -698,6 +842,10 @@ mod tests {
                 metrics.mean_kinetic_energy,
                 original.mean_kinetic_energy
             ));
+
+            let groups = measure_groups(&permuted, &config);
+            assert_close(groups.group_motion, original_groups.group_motion);
+            assert_eq!(groups.at_speed_cap, original_groups.at_speed_cap);
         }
     }
 
@@ -834,5 +982,224 @@ mod tests {
         // Zero is not a size, and 16 cannot be a component of 5 particles.
         assert_eq!(size_histogram(&[0, 16, 4, 1], 5), [1, 0, 1]);
         assert_eq!(size_histogram(&[u32::MAX], 1), [0]);
+    }
+
+    /// `count` particles 4 apart on a line, linked by a radius of 5.
+    fn line_moving(velocities: &[(f32, f32)]) -> Simulation {
+        let positions = chain(100.0, 100.0, velocities.len(), 4.0);
+        state_with(1000.0, 1000.0, &positions, velocities)
+    }
+
+    fn group_motion(sim: &Simulation, min_cluster_size: usize) -> f64 {
+        measure_groups(sim, &config(5.0, min_cluster_size)).group_motion
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-12, "{actual} vs {expected}");
+    }
+
+    #[test]
+    fn group_motion_of_a_rigid_moving_cluster_is_one() {
+        assert_eq!(group_motion(&line_moving(&[(30.0, 40.0); 12]), 10), 1.0);
+        // Velocities whose sums round: still 1 but for the last bits, and never above.
+        for count in 10..60 {
+            let value = group_motion(&line_moving(&vec![(0.1, -37.7); count]), 10);
+            assert_close(value, 1.0);
+            assert!(value <= 1.0, "{count} particles gave {value}");
+        }
+    }
+
+    #[test]
+    fn group_motion_of_a_still_or_spinning_cluster_is_zero() {
+        assert_eq!(group_motion(&line_moving(&[(0.0, 0.0); 12]), 10), 0.0);
+
+        // A square turning about its centre: the velocities cancel, and the cluster's part is
+        // below 0 before the clamp.
+        let spinning = state_with(
+            1000.0,
+            1000.0,
+            &[
+                (100.0, 100.0),
+                (104.0, 100.0),
+                (104.0, 104.0),
+                (100.0, 104.0),
+            ],
+            &[(10.0, -10.0), (10.0, 10.0), (-10.0, 10.0), (-10.0, -10.0)],
+        );
+        assert_eq!(sizes(&spinning, 5.0), [4]);
+        let value = group_motion(&spinning, 4);
+        assert_eq!(value.to_bits(), 0.0f64.to_bits());
+    }
+
+    #[test]
+    fn group_motion_without_clusters_or_particles_is_zero() {
+        let none = GroupMetrics {
+            group_motion: 0.0,
+            at_speed_cap: 0.0,
+        };
+        for link_radius in [5.0, 0.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                measure_groups(&at_rest(&[]), &config(link_radius, 0)),
+                none,
+                "radius {link_radius}"
+            );
+        }
+        // Moving alike, but apart; then together, but with a radius that links nothing.
+        let apart = state_with(
+            1000.0,
+            1000.0,
+            &[(100.0, 100.0), (500.0, 500.0)],
+            &[(30.0, 0.0); 2],
+        );
+        assert_eq!(measure_groups(&apart, &config(5.0, 2)), none);
+        let together = line_moving(&[(30.0, 0.0); 12]);
+        assert_eq!(measure_groups(&together, &config(0.0, 2)), none);
+    }
+
+    #[test]
+    fn group_motion_counts_components_of_the_minimum_size_and_never_a_single_particle() {
+        let nine = line_moving(&[(30.0, 0.0); 9]);
+        assert_eq!(group_motion(&nine, 10), 0.0);
+        assert_eq!(group_motion(&nine, 9), 1.0);
+        // A lone particle would divide by zero, so it is not a group under any minimum.
+        let one = line_moving(&[(30.0, 0.0)]);
+        for min_cluster_size in [0, 1, 2] {
+            assert_eq!(group_motion(&one, min_cluster_size), 0.0);
+        }
+    }
+
+    #[test]
+    fn group_motion_matches_the_formula_worked_by_hand() {
+        // One pair at (3, 0) and (1, 0): n |V|² = 8, own = 5, part = 3 / (1/2) = 6, and the
+        // sum of |v|² is 10.
+        assert_close(
+            group_motion(&line_moving(&[(3.0, 0.0), (1.0, 0.0)]), 2),
+            0.6,
+        );
+
+        // A lone particle carries energy but no group motion: 6 / (10 + 10).
+        let mut positions = chain(100.0, 100.0, 2, 4.0);
+        positions.push((500.0, 500.0));
+        let velocities = [(3.0, 0.0), (1.0, 0.0), (3.0, 1.0)];
+        let sim = state_with(1000.0, 1000.0, &positions, &velocities);
+        assert_close(group_motion(&sim, 2), 0.3);
+    }
+
+    #[test]
+    fn a_cluster_that_cancels_out_counts_against_the_others() {
+        // A pair moving as one: part = its energy, 2. A pair moving against itself: n |V|² =
+        // 0, own = 1, part = -2. The total is 0; clamping each part would give 2 / 4.
+        let mut positions = chain(100.0, 100.0, 2, 4.0);
+        positions.extend(chain(500.0, 500.0, 2, 4.0));
+        let velocities = [(1.0, 0.0), (1.0, 0.0), (1.0, 0.0), (-1.0, 0.0)];
+        let sim = state_with(1000.0, 1000.0, &positions, &velocities);
+        assert_eq!(sizes(&sim, 5.0), [2, 2]);
+        assert_eq!(group_motion(&sim, 2), 0.0);
+
+        // With the first pair twice as fast: (8 - 2) / (8 + 2).
+        let velocities = [(2.0, 0.0), (2.0, 0.0), (1.0, 0.0), (-1.0, 0.0)];
+        let sim = state_with(1000.0, 1000.0, &positions, &velocities);
+        assert_close(group_motion(&sim, 2), 0.6);
+    }
+
+    #[test]
+    fn independent_velocities_add_nothing_to_the_group_motion_of_a_rigid_cluster() {
+        // Every choice of sign for three unit velocities, all in one state: the parts of the
+        // eight clusters sum to exactly what chance predicts, nothing. A ninth cluster moving
+        // as one keeps the total well above 0, so that the clamp hides no error in the
+        // correction, whichever its direction.
+        let mut positions = Vec::new();
+        let mut velocities = Vec::new();
+        for signs in 0..8u32 {
+            positions.extend(chain(100.0, 100.0 + 100.0 * signs as f32, 3, 4.0));
+            for bit in 0..3 {
+                let sign = if signs >> bit & 1 == 0 { 1.0 } else { -1.0 };
+                velocities.push((sign, 0.0));
+            }
+        }
+        positions.extend(chain(100.0, 900.0, 3, 4.0));
+        velocities.extend([(4.0, 0.0); 3]);
+        let sim = state_with(1000.0, 1000.0, &positions, &velocities);
+        assert_eq!(sizes(&sim, 5.0), [3; 9]);
+        // The sum of |v|² is 3 * 16 for the rigid cluster and 24 for the rest.
+        assert_close(group_motion(&sim, 3), 48.0 / 72.0);
+    }
+
+    #[test]
+    fn group_metrics_stay_in_range_on_evolved_states() {
+        let mut distinct = std::collections::BTreeSet::new();
+        for seed in 1..=8 {
+            let sim = evolved(seed);
+            for link_radius in [5.0, 18.75, 40.0, f32::INFINITY] {
+                for min_cluster_size in [0, 2, 10] {
+                    let groups = measure_groups(&sim, &config(link_radius, min_cluster_size));
+                    for value in [groups.group_motion, groups.at_speed_cap] {
+                        assert!((0.0..=1.0).contains(&value), "seed {seed}: {groups:?}");
+                    }
+                    distinct.insert(groups.group_motion.to_bits());
+                }
+            }
+        }
+        // The check would be empty if every state gave 0.
+        assert!(distinct.len() >= 20, "{} distinct values", distinct.len());
+    }
+
+    #[test]
+    fn group_metrics_stay_finite_at_the_largest_velocities() {
+        let groups = measure_groups(&line_moving(&[(f32::MAX, f32::MAX); 12]), &config(5.0, 10));
+        assert_close(groups.group_motion, 1.0);
+        assert_eq!(groups.at_speed_cap, 1.0);
+    }
+
+    #[test]
+    fn at_speed_cap_counts_from_99_percent_of_the_cap() {
+        // The default cap is 200, so the threshold is 198, inclusive and in any direction.
+        let sim = line_moving(&[
+            (198.0, 0.0),
+            (0.0, -200.0),
+            (-160.0, 120.0),
+            (197.9, 0.0),
+            (100.0, 100.0),
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (0.0, 0.0),
+        ]);
+        assert_eq!(sim.rules().params().max_speed, 200.0);
+        for link_radius in [0.0, 5.0] {
+            let groups = measure_groups(&sim, &config(link_radius, 10));
+            assert_eq!(groups.at_speed_cap, 3.0 / 8.0);
+        }
+    }
+
+    #[test]
+    fn a_particle_at_rest_is_not_at_a_speed_cap_of_zero() {
+        let capped = Params {
+            max_speed: 0.0,
+            ..Params::default()
+        };
+        let rules = RuleSet::new(1, vec![0.0], capped).unwrap();
+        let still = at_rest(&chain(100.0, 100.0, 12, 4.0));
+        let sim = Simulation::new(*still.world(), rules, still.particles().clone(), DT).unwrap();
+        let groups = measure_groups(&sim, &config(5.0, 10));
+        assert_eq!((groups.group_motion, groups.at_speed_cap), (0.0, 0.0));
+    }
+
+    #[test]
+    fn measuring_groups_leaves_the_simulation_alone_and_ignores_its_search() {
+        let grid = evolved(5);
+        let before = grid.particles().clone();
+        let config = MetricsConfig::for_params(grid.rules().params());
+        let groups = measure_groups(&grid, &config);
+        assert_eq!(groups, measure_groups(&grid, &config));
+        assert_eq!(grid.particles(), &before);
+        let all_pairs = Simulation::with_search(
+            *grid.world(),
+            grid.rules().clone(),
+            before,
+            DT,
+            AllPairs::default(),
+        )
+        .unwrap();
+        assert_eq!(groups, measure_groups(&all_pairs, &config));
     }
 }

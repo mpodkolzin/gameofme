@@ -271,7 +271,8 @@ impl ScoreReport {
 }
 
 /// `settings` with everything that does not affect a score set to a cheap, valid value:
-/// sampling, the cluster definition of the metrics, population records and the trace.
+/// sampling, the cluster definition of the metrics, population records, the trace and the
+/// group metrics.
 pub(crate) fn score_settings(settings: &RunSettings) -> RunSettings {
     RunSettings {
         sample_every: settings.steps.max(1),
@@ -281,6 +282,7 @@ pub(crate) fn score_settings(settings: &RunSettings) -> RunSettings {
         },
         population_every: None,
         adaptation_trace: false,
+        group_metrics: false,
         ..settings.clone()
     }
 }
@@ -300,10 +302,11 @@ fn readings_from(burn_in: u64, steps: u64, every: u32) -> u64 {
 /// gains at 0, so that the weights never move. [`ScoreReport`] says how the runs are judged.
 ///
 /// Of `settings`, [`sample_every`](RunSettings::sample_every),
-/// [`metrics`](RunSettings::metrics), [`population_every`](RunSettings::population_every) and
-/// [`adaptation_trace`](RunSettings::adaptation_trace) are ignored, because the score reads
-/// only the controller's figures. The runs follow one another and each spreads its seeds
-/// over [`jobs`](RunSettings::jobs) threads, which does not affect the result.
+/// [`metrics`](RunSettings::metrics), [`population_every`](RunSettings::population_every),
+/// [`adaptation_trace`](RunSettings::adaptation_trace) and
+/// [`group_metrics`](RunSettings::group_metrics) are ignored, because the score reads only the
+/// controller's figures. The runs follow one another and each spreads its seeds over
+/// [`jobs`](RunSettings::jobs) threads, which does not affect the result.
 ///
 /// # Errors
 ///
