@@ -479,7 +479,7 @@ pub fn parse_args(args: &[OsString]) -> Result<Command, String> {
 }
 
 /// A whole number written in decimal digits only: no sign, no exponent, no separators.
-fn parse_whole(text: &str) -> Result<u64, String> {
+pub(crate) fn parse_whole(text: &str) -> Result<u64, String> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(format!(
             "'{text}' is not a whole number; use decimal digits only"
@@ -490,7 +490,7 @@ fn parse_whole(text: &str) -> Result<u64, String> {
 }
 
 /// A whole number that fits a `usize`.
-fn parse_count(text: &str) -> Result<usize, String> {
+pub(crate) fn parse_count(text: &str) -> Result<usize, String> {
     let value = parse_whole(text)?;
     usize::try_from(value)
         .map_err(|_| format!("'{text}' is too large; the largest value is {}", usize::MAX))

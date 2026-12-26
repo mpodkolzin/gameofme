@@ -15,20 +15,21 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use gameofme_rules::{RuleFile, to_toml};
 use gameofme_sim::{Rng, RuleSet};
+use serde::{Deserialize, Serialize};
 
 use super::genome::{founder, mutate, recombine};
 use super::measure::{
     Cell, Gate, Judged, Run, SeedFigures, Window, check_runs, check_spread, judge, quality_bound,
     ungated_cell,
 };
-use crate::{RunError, RunSettings, run};
+use crate::{RunError, RunSettings, Setting, run};
 
 /// The share of founders in each generation after the first, under [`Strategy::Evolve`].
 const FOUNDER_SHARE: f64 = 0.1;
@@ -39,7 +40,8 @@ const RECOMBINED_SHARE: f64 = 0.2;
 const CANDIDATE_STREAM: u64 = 0x6576_6F6C_7665_3031;
 
 /// Who writes the candidates of the generations after the first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Strategy {
     /// The operators of [`genome`](super::genome), from parents in the archive.
     Evolve,
@@ -49,8 +51,23 @@ pub enum Strategy {
     External,
 }
 
+impl Strategy {
+    /// Every strategy.
+    pub const ALL: [Strategy; 3] = [Strategy::Evolve, Strategy::Random, Strategy::External];
+
+    /// The name used in files and on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Strategy::Evolve => "evolve",
+            Strategy::Random => "random",
+            Strategy::External => "external",
+        }
+    }
+}
+
 /// Which candidate of a run: its generation, from 1, and its place in it, from 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CandidateId {
     /// The generation, from 1.
     pub generation: u32,
@@ -69,7 +86,8 @@ impl fmt::Display for CandidateId {
 }
 
 /// How a candidate was made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operator {
     /// [`founder`]: at random, with no parent.
     Founder,
@@ -91,6 +109,22 @@ pub struct Candidate {
     pub parents: Vec<CandidateId>,
     /// The rule set.
     pub rules: RuleSet,
+}
+
+impl Candidate {
+    /// The rule set as the text of a rule file, named after the candidate.
+    pub fn rule_text(&self) -> String {
+        rule_text(self.id.to_string(), &self.rules)
+    }
+}
+
+/// A rule set as the text of a rule file with this name.
+fn rule_text(name: String, rules: &RuleSet) -> String {
+    to_toml(&RuleFile {
+        name,
+        description: String::new(),
+        rules: rules.clone(),
+    })
 }
 
 /// Why [`propose`] made no candidates.
@@ -216,7 +250,8 @@ fn draw_below(count: usize, rng: &mut Rng) -> usize {
 }
 
 /// The length of a run in steps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Length {
     /// Steps taken; see [`RunSettings::steps`].
     pub steps: u64,
@@ -226,7 +261,8 @@ pub struct Length {
 
 /// How candidates are simulated. Figures are comparable only under one protocol, so one
 /// archive should see one protocol. What is not here has the runner's default.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Protocol {
     /// World width and height.
     pub world: (f32, f32),
@@ -264,6 +300,21 @@ impl Protocol {
         Protocol::full_size(vec![1, 2, 3])
     }
 
+    /// Checks everything about the runs that does not depend on the rule set.
+    ///
+    /// # Errors
+    ///
+    /// The runner's reason to refuse a setting.
+    pub fn validate(&self) -> Result<(), RunError> {
+        // The one setting that comes from a rule set, the cluster definition, is valid for any.
+        let rules = founder(&mut Rng::new(0));
+        for run in [Run::Standard, Run::Late] {
+            self.settings(&rules, run, self.seeds.clone(), 1)
+                .validate()?;
+        }
+        Ok(())
+    }
+
     /// The runner's settings for one of the two runs of `rules`.
     fn settings(&self, rules: &RuleSet, run: Run, seeds: Vec<u64>, jobs: usize) -> RunSettings {
         let length = match run {
@@ -284,7 +335,8 @@ impl Protocol {
 }
 
 /// The stages of an evaluation, in order. Each adds simulations to those before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Stage {
     /// The standard run of the first seed.
     FirstStandard,
@@ -297,7 +349,8 @@ pub enum Stage {
 }
 
 /// What an evaluation found.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Verdict {
     /// The candidate went through every stage and passed every gate. It may still be no
     /// better than the elite of its cell, or have a quality of 0.
@@ -328,6 +381,17 @@ pub enum Verdict {
         /// The elite's quality, at least `bound`.
         elite: f64,
     },
+    /// The simulation of one run panicked, which is a bug in this program. The candidate is out,
+    /// so that the search can go on: the same candidate would panic again after every resume.
+    /// The panic's message is not kept here; see [`Panic`].
+    Panicked {
+        /// The stage in which it happened.
+        stage: Stage,
+        /// Which of the two runs.
+        run: Run,
+        /// The seed of the run, the first in this stage that panicked.
+        seed: u64,
+    },
 }
 
 /// A candidate with everything its evaluation found.
@@ -336,7 +400,8 @@ pub struct Evaluated {
     /// The candidate.
     pub candidate: Candidate,
     /// The figures of the runs that were made, in the order of [`Protocol::seeds`]. A seed
-    /// with no run is absent, and one with no late run has `None` there.
+    /// with no run is absent, and one with no late run has `None` there. After a panic these
+    /// are the runs before the one that panicked, in the order of the stages and the seeds.
     pub figures: Vec<SeedFigures>,
     /// The result, or why the evaluation stopped.
     pub verdict: Verdict,
@@ -355,16 +420,35 @@ pub enum EvaluateError {
         /// The runner's reason.
         source: RunError,
     },
-    /// The code of one run panicked: a bug.
-    Panicked {
-        /// Which run.
-        at: FailedRun,
-        /// The panic's message.
-        message: String,
+    /// The code of one run panicked: a bug. Only [`measure_ungated`] stops for one;
+    /// [`evaluate`] gives the candidate [`Verdict::Panicked`].
+    Panicked(Panic),
+    /// Every candidate given to [`evaluate`] panicked, so the fault is not in a candidate.
+    AllPanicked {
+        /// The number of candidates.
+        candidates: usize,
+        /// The first panic.
+        first: Panic,
     },
 }
 
-/// The run an [`EvaluateError`] is about, with what is needed to repeat it.
+/// A run that panicked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Panic {
+    /// Which run.
+    pub at: FailedRun,
+    /// The panic's message.
+    pub message: String,
+}
+
+impl fmt::Display for Panic {
+    /// One line, unless the message has more, without the rule set.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} panicked: {}", self.at, self.message)
+    }
+}
+
+/// The run an [`EvaluateError`] or a [`Panic`] is about, with what is needed to repeat it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FailedRun {
     /// Whose run it was.
@@ -412,9 +496,13 @@ impl fmt::Display for EvaluateError {
         match self {
             EvaluateError::Settings(source) => source.fmt(f),
             EvaluateError::Run { at, source } => write!(f, "{at}: {source}\n{}", at.rules),
-            EvaluateError::Panicked { at, message } => {
-                write!(f, "{at} panicked: {message}\n{}", at.rules)
-            }
+            EvaluateError::Panicked(panic) => write!(f, "{panic}\n{}", panic.at.rules),
+            EvaluateError::AllPanicked { candidates, first } => write!(
+                f,
+                "every candidate panicked, {candidates} in all, so the generation is not stored; \
+                 {first}\n{}",
+                first.at.rules
+            ),
         }
     }
 }
@@ -423,7 +511,7 @@ impl std::error::Error for EvaluateError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             EvaluateError::Settings(source) | EvaluateError::Run { source, .. } => Some(source),
-            EvaluateError::Panicked { .. } => None,
+            EvaluateError::Panicked(_) | EvaluateError::AllPanicked { .. } => None,
         }
     }
 }
@@ -438,21 +526,129 @@ impl std::error::Error for EvaluateError {
 /// found it no better than that elite. The gate named can be another one than `judge` would
 /// name, because `judge` sees more figures.
 ///
+/// A candidate also stops when one of its runs panics, with [`Verdict::Panicked`]. The others go
+/// on. [`evaluate_watched`] returns the messages.
+///
 /// # Errors
 ///
 /// [`EvaluateError::Settings`] before anything is simulated, unless there are no candidates.
-/// Otherwise the error of the first run that failed, in the order of the candidates and then
-/// the seeds, within the first stage with a failure. No further runs are started after a
-/// failure.
+/// Otherwise the error of the first run that the runner refused, in the order of the candidates
+/// and then the seeds, within the first stage with a refusal; no further runs are started after
+/// one. [`EvaluateError::AllPanicked`] when no candidate is left without a panic.
 pub fn evaluate(
     candidates: Vec<Candidate>,
     archive: &Archive,
     protocol: &Protocol,
     jobs: usize,
 ) -> Result<Vec<Evaluated>, EvaluateError> {
-    evaluate_with(candidates, archive, protocol, jobs, |rules, run, seed| {
-        simulate(rules, protocol, run, seed)
-    })
+    let watch: &Watch = &|_, _, simulate| simulate();
+    evaluate_watched(candidates, archive, protocol, jobs, watch).map(|(evaluated, _)| evaluated)
+}
+
+/// What [`evaluate_watched`] and [`measure_ungated_watched`] call for each simulation, on the
+/// thread that makes it: with the run, the seed, and the simulation, which it must call. It sees
+/// no figures and cannot change any. A panic in it counts as one of the simulation, and so does
+/// not calling the simulation.
+pub type Watch<'a> = dyn Fn(Run, u64, &mut dyn FnMut()) + Sync + 'a;
+
+/// [`evaluate`] with a look at each simulation as it is made, for measuring how long they take.
+/// Returns also every panic, in the order of the stages, the candidates and the seeds.
+///
+/// # Errors
+///
+/// As for [`evaluate`].
+pub fn evaluate_watched(
+    candidates: Vec<Candidate>,
+    archive: &Archive,
+    protocol: &Protocol,
+    jobs: usize,
+    watch: &Watch,
+) -> Result<(Vec<Evaluated>, Vec<Panic>), EvaluateError> {
+    let (evaluated, panics) =
+        evaluate_with(candidates, archive, protocol, jobs, |rules, run, seed| {
+            simulate_watched(rules, protocol, run, seed, watch)
+        })?;
+    match panics.first() {
+        Some(first) if all_panicked(evaluated.iter().map(|one| &one.verdict)) => {
+            Err(EvaluateError::AllPanicked {
+                candidates: evaluated.len(),
+                first: first.clone(),
+            })
+        }
+        _ => Ok((evaluated, panics)),
+    }
+}
+
+/// Whether these are the verdicts of a generation that is not to be stored: there is at least one,
+/// and each is a panic.
+pub fn all_panicked<'a>(verdicts: impl IntoIterator<Item = &'a Verdict>) -> bool {
+    let mut verdicts = verdicts.into_iter().peekable();
+    verdicts.peek().is_some() && verdicts.all(|verdict| matches!(verdict, Verdict::Panicked { .. }))
+}
+
+fn simulate_watched(
+    rules: &RuleSet,
+    protocol: &Protocol,
+    run: Run,
+    seed: u64,
+    watch: &Watch,
+) -> Result<Window, RunError> {
+    let mut result = None;
+    watch(run, seed, &mut || {
+        result = Some(simulate(rules, protocol, run, seed));
+    });
+    result.expect("the watcher makes the simulation")
+}
+
+/// The verdict [`evaluate`] reaches when the simulations of `candidate` give `figures`, without
+/// making any. `None` when these are not the figures `evaluate` leaves behind: a run it would
+/// have made is missing, or there is one it would have left out.
+///
+/// `panicked` is the run and the seed that a recorded [`Verdict::Panicked`] names. That it did
+/// panic is taken as recorded, like the figures; that the evaluation would have got there is
+/// checked.
+pub fn rejudge(
+    candidate: &Candidate,
+    figures: &[SeedFigures],
+    panicked: Option<(Run, u64)>,
+    archive: &Archive,
+    protocol: &Protocol,
+) -> Option<Verdict> {
+    let recorded = |run, seed| {
+        let of_seed = figures.iter().find(|figures| figures.seed == seed)?;
+        match run {
+            Run::Standard => Some(of_seed.standard),
+            Run::Late => of_seed.late,
+        }
+    };
+    let place = |seed| protocol.seeds.iter().position(|&known| known == seed);
+    let made = evaluate_with(
+        vec![candidate.clone()],
+        archive,
+        protocol,
+        1,
+        |_, run, seed| {
+            if let Some(window) = recorded(run, seed) {
+                return Ok(window);
+            }
+            // The later seeds of the stage did run, but nothing is recorded of them. This way
+            // of panicking prints nothing.
+            let is_after = |first| place(first).is_some_and(|first| place(seed) >= Some(first));
+            if panicked.is_some_and(|(at, first)| at == run && is_after(first)) {
+                resume_unwind(Box::new("recorded"));
+            }
+            Err(RunError::InvalidSetting {
+                setting: Setting::Seeds,
+                message: "this run is not recorded".to_owned(),
+            })
+        },
+    );
+    let one = made.ok()?.0.pop()?;
+    // Not the figures themselves, which may be NaN.
+    let runs = |figures: &[SeedFigures]| -> Vec<(u64, bool)> {
+        figures.iter().map(|f| (f.seed, f.late.is_some())).collect()
+    };
+    (runs(&one.figures) == runs(figures)).then_some(one.verdict)
 }
 
 /// One run of one seed.
@@ -479,14 +675,31 @@ fn simulate(
 ///
 /// # Errors
 ///
-/// As for [`evaluate`], with the standard runs before the late ones.
+/// [`EvaluateError::Settings`] before anything is simulated, unless there are no rule sets.
+/// Otherwise the error of the first run that the runner refused or that panicked, in the order of
+/// the rule sets and then the seeds, with the standard runs before the late ones. No further runs
+/// are started after a failure.
 pub fn measure_ungated(
     rules: &[RuleSet],
     protocol: &Protocol,
     jobs: usize,
 ) -> Result<Vec<Vec<SeedFigures>>, EvaluateError> {
+    measure_ungated_watched(rules, protocol, jobs, &|_, _, simulate| simulate())
+}
+
+/// [`measure_ungated`] with a look at each simulation as it is made.
+///
+/// # Errors
+///
+/// As for [`measure_ungated`].
+pub fn measure_ungated_watched(
+    rules: &[RuleSet],
+    protocol: &Protocol,
+    jobs: usize,
+    watch: &Watch,
+) -> Result<Vec<Vec<SeedFigures>>, EvaluateError> {
     measure_ungated_with(rules, protocol, jobs, |rules, run, seed| {
-        simulate(rules, protocol, run, seed)
+        simulate_watched(rules, protocol, run, seed, watch)
     })
 }
 
@@ -514,7 +727,10 @@ fn measure_ungated_with(
         })
         .collect();
     for run in [Run::Standard, Run::Late] {
-        add_runs(&mut figures, &tasks, run, jobs, &simulate)?;
+        let windows = in_parallel(&tasks, jobs, |task| make_run(task, run, &simulate))?;
+        for (task, window) in tasks.iter().zip(windows) {
+            add_window(&mut figures[task.at], run, task.seed, window);
+        }
     }
     Ok(figures)
 }
@@ -539,60 +755,56 @@ struct Task<'a> {
     seed: u64,
 }
 
-/// Makes these runs and adds their figures: a standard run as a new entry, a late run to the
-/// entry of its seed.
-fn add_runs(
-    figures: &mut [Vec<SeedFigures>],
-    tasks: &[Task],
+/// Makes one run. A panic becomes [`EvaluateError::Panicked`].
+fn make_run(
+    task: &Task,
     run: Run,
-    jobs: usize,
-    simulate: &(impl Fn(&RuleSet, Run, u64) -> Result<Window, RunError> + Sync),
-) -> Result<(), EvaluateError> {
-    let windows = in_parallel(tasks, jobs, |task| {
-        let failed = || FailedRun {
-            subject: task.subject,
-            run,
-            seed: task.seed,
-            rules: to_toml(&RuleFile {
-                name: task.subject.to_string(),
-                description: String::new(),
-                rules: task.rules.clone(),
-            }),
-        };
-        catch_unwind(AssertUnwindSafe(|| simulate(task.rules, run, task.seed)))
-            .map_err(|payload| EvaluateError::Panicked {
+    simulate: &impl Fn(&RuleSet, Run, u64) -> Result<Window, RunError>,
+) -> Result<Window, EvaluateError> {
+    let failed = || FailedRun {
+        subject: task.subject,
+        run,
+        seed: task.seed,
+        rules: rule_text(task.subject.to_string(), task.rules),
+    };
+    catch_unwind(AssertUnwindSafe(|| simulate(task.rules, run, task.seed)))
+        .map_err(|payload| {
+            EvaluateError::Panicked(Panic {
                 at: failed(),
                 message: panic_message(payload.as_ref()),
-            })?
-            .map_err(|source| EvaluateError::Run {
-                at: failed(),
-                source,
             })
-    })?;
-    for (&Task { at, seed, .. }, window) in tasks.iter().zip(windows) {
-        match run {
-            Run::Standard => figures[at].push(SeedFigures {
-                seed,
-                standard: window,
-                late: None,
-            }),
-            Run::Late => {
-                let of_seed = figures[at].iter_mut().find(|f| f.seed == seed);
-                of_seed.expect("the standard run came first").late = Some(window);
-            }
-        }
-    }
-    Ok(())
+        })?
+        .map_err(|source| EvaluateError::Run {
+            at: failed(),
+            source,
+        })
 }
 
-/// [`evaluate`] with the simulation as an argument.
+/// Adds what a run found to the figures of its rule set: a standard run as a new entry, a late run
+/// to the entry of its seed.
+fn add_window(figures: &mut Vec<SeedFigures>, run: Run, seed: u64, window: Window) {
+    match run {
+        Run::Standard => figures.push(SeedFigures {
+            seed,
+            standard: window,
+            late: None,
+        }),
+        Run::Late => {
+            let of_seed = figures.iter_mut().find(|f| f.seed == seed);
+            of_seed.expect("the standard run came first").late = Some(window);
+        }
+    }
+}
+
+/// [`evaluate_watched`] with the simulation as an argument, and without its look at whether every
+/// candidate panicked.
 fn evaluate_with(
     candidates: Vec<Candidate>,
     archive: &Archive,
     protocol: &Protocol,
     jobs: usize,
     simulate: impl Fn(&RuleSet, Run, u64) -> Result<Window, RunError> + Sync,
-) -> Result<Vec<Evaluated>, EvaluateError> {
+) -> Result<(Vec<Evaluated>, Vec<Panic>), EvaluateError> {
     if let Some(candidate) = candidates.first() {
         validate(&candidate.rules, protocol, jobs)?;
     }
@@ -606,6 +818,7 @@ fn evaluate_with(
 
     let mut figures: Vec<Vec<SeedFigures>> = vec![Vec::new(); candidates.len()];
     let mut verdicts: Vec<Option<Verdict>> = vec![None; candidates.len()];
+    let mut panics = Vec::new();
     for (stage, run, seeds) in stages {
         let open: Vec<usize> = (0..candidates.len())
             .filter(|&at| verdicts[at].is_none())
@@ -622,15 +835,36 @@ fn evaluate_with(
                 })
             })
             .collect();
-        add_runs(&mut figures, &tasks, run, jobs, &simulate)?;
+        // A panic is a result here: every other run of the stage is made, so the outcome does not
+        // depend on which came first.
+        let results = in_parallel(&tasks, jobs, |task| match make_run(task, run, &simulate) {
+            Err(EvaluateError::Panicked(panic)) => Ok(Err(panic)),
+            other => other.map(Ok),
+        })?;
+        for (&Task { at, seed, .. }, result) in tasks.iter().zip(results) {
+            match result {
+                Ok(window) if verdicts[at].is_none() => {
+                    add_window(&mut figures[at], run, seed, window);
+                }
+                // After a panic in an earlier seed.
+                Ok(_) => {}
+                Err(panic) => {
+                    panics.push(panic);
+                    verdicts[at].get_or_insert(Verdict::Panicked { stage, run, seed });
+                }
+            }
+        }
         for at in open {
+            if verdicts[at].is_some() {
+                continue;
+            }
             let max_speed = candidates[at].rules.params().max_speed;
             verdicts[at] = settle(stage, &figures[at], max_speed, archive)
                 .unwrap_or_else(|gate| Some(Verdict::Rejected { stage, gate }));
         }
     }
 
-    Ok(candidates
+    let evaluated = candidates
         .into_iter()
         .zip(figures)
         .zip(verdicts)
@@ -639,7 +873,8 @@ fn evaluate_with(
             figures,
             verdict: verdict.expect("the last stage always gives a verdict"),
         })
-        .collect())
+        .collect();
+    Ok((evaluated, panics))
 }
 
 /// What the figures after `stage` say: a verdict, `None` to go on, or the gate that failed.
@@ -746,7 +981,8 @@ pub struct Elite {
 }
 
 /// What [`Archive::insert`] did with a candidate.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     /// It is the first elite of its cell.
     Filled {
@@ -773,6 +1009,8 @@ pub enum Outcome {
         /// The gate.
         gate: Gate,
     },
+    /// One of its simulations panicked; see [`Verdict::Panicked`].
+    Panicked,
 }
 
 /// The best candidate found in each cell, with the ones it replaced.
@@ -801,6 +1039,7 @@ impl Archive {
             Verdict::Rejected { gate, .. } => return Outcome::Rejected { gate },
             // Elites only improve, so a later insert into the cell does not change this.
             Verdict::Outclassed { cell, .. } => return Outcome::NotBetter { cell },
+            Verdict::Panicked { .. } => return Outcome::Panicked,
         };
         let cell = judged.cell;
         let elites = self.cells.entry(cell).or_default();
@@ -842,7 +1081,6 @@ impl Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Setting;
     use crate::evolution::measure::Drift;
     use gameofme_sim::Params;
 
@@ -860,6 +1098,17 @@ mod tests {
         clustered: 1,
     };
     const STRATEGIES: [Strategy; 3] = [Strategy::Evolve, Strategy::Random, Strategy::External];
+
+    /// [`super::evaluate_with`] without the panics.
+    fn evaluate_with(
+        candidates: Vec<Candidate>,
+        archive: &Archive,
+        protocol: &Protocol,
+        jobs: usize,
+        simulate: impl Fn(&RuleSet, Run, u64) -> Result<Window, RunError> + Sync,
+    ) -> Result<Vec<Evaluated>, EvaluateError> {
+        super::evaluate_with(candidates, archive, protocol, jobs, simulate).map(|made| made.0)
+    }
 
     fn id(generation: u32, index: usize) -> CandidateId {
         CandidateId { generation, index }
@@ -1398,6 +1647,7 @@ mod tests {
                     }
                     *stopped.entry((stage, "elite")).or_insert(0) += 1;
                 }
+                Verdict::Panicked { .. } => panic!("{at}: nothing here panics"),
             }
         }
         // Every way out was taken often enough for the comparison to mean something.
@@ -1542,6 +1792,12 @@ mod tests {
 
     #[test]
     fn the_first_failure_is_reported_whatever_the_number_of_jobs() {
+        let refuse = |message: &str| {
+            Err(RunError::InvalidSetting {
+                setting: Setting::World,
+                message: message.to_owned(),
+            })
+        };
         for jobs in [1, 4] {
             // Later tasks fail at once, the first failure takes its time.
             let made = evaluate_with(
@@ -1550,14 +1806,13 @@ mod tests {
                 &tiny(),
                 jobs,
                 |rules, run, seed| match (number(rules), run, seed) {
+                    // A panic does not hide it, and is not reported instead.
+                    (3, Run::Standard, 1) => panic!("candidate 3 broke"),
                     (5, Run::Standard, 2) => {
                         thread::sleep(std::time::Duration::from_millis(20));
-                        panic!("candidate {} broke", 5)
+                        refuse("no particles")
                     }
-                    (6.., Run::Standard, 2) => Err(RunError::InvalidSetting {
-                        setting: Setting::World,
-                        message: "no world".to_owned(),
-                    }),
+                    (6.., Run::Standard, 2) => refuse("no world"),
                     _ => Ok(GOOD),
                 },
             );
@@ -1565,18 +1820,102 @@ mod tests {
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "candidate 5 of generation 2, standard run of seed 2 panicked: \
-                     candidate 5 broke\n{}",
+                    "candidate 5 of generation 2, standard run of seed 2: {}\n{}",
+                    refuse("no particles").unwrap_err(),
                     rule_text(5)
                 )
             );
             // The text is a rule file of the very rule set that failed.
-            let EvaluateError::Panicked { at, .. } = error else {
+            let EvaluateError::Run { at, .. } = error else {
                 panic!("{error:?}");
             };
             let file = gameofme_rules::parse(&at.rules).unwrap();
             assert_eq!(file.rules, numbered(5, 3));
         }
+    }
+
+    #[test]
+    fn a_panic_rejects_its_candidate_and_the_others_go_on() {
+        // Each breaks in one stage, 3 in two seeds of it, and 4 not at all.
+        let breaks = |number, run, seed| {
+            matches!(
+                (number, run, seed),
+                (0, Run::Standard, 1)
+                    | (1, Run::Standard, 3)
+                    | (2, Run::Late, 1)
+                    | (3, Run::Late, 2 | 3)
+            )
+        };
+        let expected = [
+            (Stage::FirstStandard, Run::Standard, 1, (vec![], vec![])),
+            // Seed 2 ran, and so did seed 3 of candidate 3 after its panic in seed 2.
+            (Stage::AllStandard, Run::Standard, 3, (vec![1, 2], vec![])),
+            (Stage::FirstLate, Run::Late, 1, (vec![1, 2, 3], vec![])),
+            (Stage::AllLate, Run::Late, 2, (vec![1, 2, 3], vec![1])),
+        ];
+        let empty = Archive::new();
+        let protocol = tiny();
+        for jobs in [1, 4] {
+            let (made, panics) = super::evaluate_with(
+                candidates(5),
+                &empty,
+                &protocol,
+                jobs,
+                |rules, run, seed| {
+                    let number = number(rules);
+                    if breaks(number, run, seed) {
+                        // Not `panic!`, which would fill the output of the tests.
+                        resume_unwind(Box::new(format!("{number} broke in {seed}")));
+                    }
+                    Ok(GOOD)
+                },
+            )
+            .unwrap();
+            for (one, (stage, run, seed, runs)) in made.iter().zip(&expected) {
+                let (stage, run, seed) = (*stage, *run, *seed);
+                assert_eq!(one.verdict, Verdict::Panicked { stage, run, seed });
+                assert_eq!(&runs_of(&one.figures), runs);
+
+                // Read back without a simulation, and only where the evaluation got to.
+                let again = |figures: &[SeedFigures], panicked| {
+                    rejudge(&one.candidate, figures, panicked, &empty, &protocol)
+                };
+                assert_eq!(again(&one.figures, Some((run, seed))), Some(one.verdict));
+                assert_eq!(again(&one.figures, None), None);
+                assert_ne!(again(&one.figures, Some((run, 9))), Some(one.verdict));
+                assert_ne!(
+                    again(&made[4].figures, Some((run, seed))),
+                    Some(one.verdict)
+                );
+            }
+            assert!(matches!(made[4].verdict, Verdict::Judged(_)));
+            let said: Vec<String> = panics.iter().map(Panic::to_string).collect();
+            assert_eq!(
+                said,
+                [
+                    "candidate 0 of generation 2, standard run of seed 1 panicked: 0 broke in 1",
+                    "candidate 1 of generation 2, standard run of seed 3 panicked: 1 broke in 3",
+                    "candidate 2 of generation 2, late run of seed 1 panicked: 2 broke in 1",
+                    "candidate 3 of generation 2, late run of seed 2 panicked: 3 broke in 2",
+                    "candidate 3 of generation 2, late run of seed 3 panicked: 3 broke in 3",
+                ]
+            );
+            assert_eq!(panics[1].at.rules, rule_text(1));
+        }
+    }
+
+    #[test]
+    fn a_panic_of_every_candidate_is_an_error() {
+        let watch: &Watch = &|_, seed, _| {
+            resume_unwind(Box::new(format!("no seed {seed} today")));
+        };
+        let made = evaluate_watched(candidates(3), &Archive::new(), &tiny(), 2, watch);
+        let text = made.unwrap_err().to_string();
+        let start = "every candidate panicked, 3 in all, so the generation is not stored; \
+                     candidate 0 of generation 2, standard run of seed 1 panicked: no seed 1 today";
+        assert_eq!(text, format!("{start}\n{}", rule_text(0)));
+        let none = evaluate_watched(Vec::new(), &Archive::new(), &tiny(), 1, watch);
+        assert_eq!(none, Ok((Vec::new(), Vec::new())));
     }
 
     #[test]
@@ -1709,6 +2048,14 @@ mod tests {
                     elite: 0.3,
                 },
                 Outcome::NotBetter { cell },
+            ),
+            (
+                Verdict::Panicked {
+                    stage,
+                    run: Run::Standard,
+                    seed: 2,
+                },
+                Outcome::Panicked,
             ),
         ] {
             let mut archive = Archive::new();

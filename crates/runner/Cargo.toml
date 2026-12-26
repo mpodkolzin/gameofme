@@ -2,10 +2,16 @@
 name = "gameofme-runner"
 version.workspace = true
 edition.workspace = true
+# Two binaries: without this, `cargo run -p gameofme-runner` would not know which to run.
+default-run = "gameofme-run"
 
 [[bin]]
 name = "gameofme-run"
 path = "src/main.rs"
+
+[[bin]]
+name = "gameofme-evolve"
+path = "src/bin/gameofme-evolve.rs"
 
 [dependencies]
 gameofme-sim = { path = "../sim" }

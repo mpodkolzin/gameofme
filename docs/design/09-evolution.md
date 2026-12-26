@@ -144,7 +144,9 @@ I found no earlier use of the 5001, 6001, 6101 or 7001 ranges. The prototype spe
 
 The library entries are run on every seed and for both lengths with no early exit, and their mean
 quality and cell are taken whether or not they pass the gates. An entry that fails a gate on a
-held-out seed therefore still sets the bar; the failure is reported beside it. (Settled on
+held-out seed therefore still sets the bar; the failure is reported beside it. "The same cell as the
+entry" means the cell named for it in 2.2, so an entry that drifts out of its cell, or into none,
+does not move the target; its held-out cell is reported. (Settled on
 2026-12-25, after the review of tasks 3 and 4 and before any held-out run.)
 
 **Milestone done when:**
@@ -273,17 +275,43 @@ Expected size is a few tens of MB per night [A].
 
 ```text
 gameofme-evolve start DIR --seed N --generations G --population P [--strategy evolve|random|external] [--jobs N] [--max-hours H]
-gameofme-evolve resume DIR [--generations G] [--jobs N] [--max-hours H]
+gameofme-evolve resume DIR --generations G [--jobs N] [--max-hours H]
 gameofme-evolve step DIR --proposals PDIR      one generation from rule files; external runs only
 gameofme-evolve show DIR                       archive and last outcomes as JSON
 gameofme-evolve confirm DIR                    seeds 5001-5016; writes elites/
 gameofme-evolve compare DIR DIR ...            seeds 6101-6108; section 6
-gameofme-evolve holdout DIR                    seeds 6001-6016, with the four library entries; once
+gameofme-evolve holdout DIR --run ID [--below-bar]   seeds 6001-6016, with the four library entries; once
 ```
+
+Exit codes: 0 done (for `start` and `resume`, the generation target is reached), 1 failure, 2 bad
+command line, 3 stopped by `--max-hours` with generations still to make.
+
+Rules added on 2026-12-25 after the review of tasks 5 and 6:
+
+- **`holdout` runs once ever, not once per directory.** Before it simulates, it stores a marker
+  outside the run directory that names the run and the hash of its plan. Any other run or plan is
+  then refused; the same plan may be repeated, so a crash is not fatal. The marker is
+  `evolution-runs/holdout-6001-6016.json` in the repository the binary was built from. It is
+  git-ignored, so `git clean -x` or a second clone would lose it: this stops accidents, not intent. It also needs the run's id
+  as an explicit argument, and refuses library entries whose text differs from the pinned one.
+- **`holdout` refuses when fewer than 3 target cells have a confirmed rule set,** because the bar of
+  3 wins is then out of reach. `--below-bar` overrides this, on the user's word. `confirm`
+  prints how many target cells have one.
+- **If a rule set panics on every repeat of `holdout`,** nothing has been shown, so the user may
+  delete the marker by hand after the bug is fixed. The error message says so.
+- **`confirm` checks again before it stores** that the run gained no generation while it ran.
+- **A judged run is closed.** `resume` adds no generation once `confirm.json` or a holdout file
+  exists. The night script runs `confirm` only when the generation target is reached.
+- **A simulation that panics rejects its candidate** with a verdict of its own and a loud message,
+  and the search goes on; otherwise every resume would meet the same candidate and stop again. A
+  generation in which every candidate panics stops the run. In `confirm` and `holdout` a panic
+  still stops the command.
+- **`compare` gives a verdict only for the comparison of section 6:** 3 runs per arm, 10 generations
+  of 24, the same run seeds in every arm. Anything else gets scores without a winner.
 
 `--max-hours` is checked between generations. It changes where a run stops, never what it computes.
 
-**`scripts/evolve-night.sh NAME`** builds, copies the binary into the run directory, and starts or resumes under `caffeinate -i`. It then runs `confirm`, but never `holdout`. Copying the binary means that work in the tree cannot change a run between resumes. The script is the milestone's harness feature.
+**`scripts/evolve-night.sh NAME`** builds, copies the binary into the run directory, and starts or resumes under `caffeinate -i`. It then runs `confirm`, but never `holdout`. Copying the binary means that work in the tree cannot change a run between resumes. (Found in task 5: `start` refuses an existing directory, so the copy is made after it; and `caffeinate -i` does not keep a MacBook awake with the lid closed, so the lid must stay open.) The script is the milestone's harness feature.
 
 A cloud-scheduled agent is not suitable: it would run on another machine, and results would not match.
 
@@ -300,6 +328,7 @@ Measured on this 10-core M1 Pro, with other load present:
 Running the late stage on seed 1 first should bring the average to between 15 and 25 [A].
 
 - **Night run:** 48 x 150 = 7,200 candidates, at most 180,000 core-seconds. On 8 workers at 80% use that is about 5 to 8 hours [A]. `confirm` adds up to about 35 minutes and `holdout` about 12.
+- **Measured in task 5** (2026-12-25, population 48, 8 workers, two generations): 186 s and 160 s per generation, 24 core-seconds per candidate, 23% and 7% idle. At that rate the night run takes about 6.5 to 8 hours. The trial of task 7 (seed 2, 3 generations, killed in the second and resumed) took 198, 136 and 124 s, and `confirm` 7 minutes for 8 cells.
 - After 5 generations, compare the real rate with this table and adjust `--generations`.
 - **Rejected: screening at 300 particles.** See 2.4. One full-size seed is the cheap screen.
 

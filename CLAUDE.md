@@ -213,7 +213,13 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo check -p gameofme --target wasm32-unknown-unknown   # a gate on every change to the app; proves it compiles for the browser, not that it runs there
 cargo bench -p gameofme-sim --bench step    # step time, grid against all-pairs; about 35 s; batch verification only, unless the task is about speed
+scripts/evolve-night.sh NAME [--seed N]     # an unattended evolution search (150 generations of 48, 8 jobs), then confirm; detached, 6 to 8 hours; the same call resumes it; --help lists the options. The user starts it
+cargo run -q --release -p gameofme-runner --bin gameofme-evolve -- --help   # start, resume, show, confirm, holdout, compare; runs live in evolution-runs/ (git-ignored)
+evolution-runs/NAME/gameofme-evolve show evolution-runs/NAME   # a run's archive as JSON; a run started by the script is read and judged with its own copy of the program
 ```
+
+`gameofme-evolve holdout` is run once ever, for one run, and only on the user's word: it spends the
+held-out seeds 6001-6016. No script or agent starts it on its own.
 
 The keys in the app, as `--help` prints them:
 
@@ -304,6 +310,9 @@ When a new agent, hook, skill or workflow is added to the project, record it her
 - Hook `.claude/hooks/clippy-on-stop.sh` (Stop and SubagentStop): when a `.rs` file has
   uncommitted changes, runs clippy with `-D warnings` and sends failures back to the agent
   once. It also fires for read-only agents, which can only report what it says.
+- Script `scripts/evolve-night.sh`: starts or resumes an evolution run detached from the terminal,
+  under `caffeinate -i` (the lid must stay open), with its own copy of the program, then runs
+  `confirm`. It never runs `holdout`.
 - Permissions in `.claude/settings.json`: an allow-list for `cargo test`, `clippy`, `fmt`,
   `check`, `build`, the core benchmark and the headless runner
   (`cargo run -q --release -p gameofme-runner`), so agents run them without a prompt.

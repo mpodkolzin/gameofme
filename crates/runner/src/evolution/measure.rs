@@ -41,6 +41,8 @@
 use std::fmt;
 use std::ops::RangeInclusive;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{SeedRun, Spread, spread};
 
 /// The version of the gates, the cells and the quality. It changes whenever the same figures
@@ -81,7 +83,8 @@ const CLUSTERED_EDGES: [f64; 4] = [0.05, 0.30, 0.55, 0.80];
 /// A band includes its lower edge. The speed bands start at 5, 15, 30 and 60 and end at 180;
 /// the clustered bands start at 0.05, 0.30, 0.55 and 0.80 and end at 1. Both ends of the last
 /// bands are included. The cell is written as its id, `s0c0` to `s3c3`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct Cell {
     /// The speed band, 0 to 3.
     pub speed: u8,
@@ -117,21 +120,78 @@ impl fmt::Display for Cell {
     }
 }
 
+impl From<Cell> for String {
+    fn from(cell: Cell) -> String {
+        cell.to_string()
+    }
+}
+
+impl TryFrom<String> for Cell {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Cell, String> {
+        (0..4)
+            .flat_map(|speed| (0..4).map(move |clustered| Cell { speed, clustered }))
+            .find(|cell| cell.to_string() == id)
+            .ok_or_else(|| format!("'{id}' is not a cell; they are s0c0 to s3c3"))
+    }
+}
+
+/// How a figure is stored: a number, or `"NaN"`, `"inf"` or `"-inf"`, which JSON has no numbers
+/// for. A candidate with such a figure is [`Gate::Unmeasured`], and its record must be readable.
+mod figure {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        if value.is_finite() {
+            serializer.serialize_f64(*value)
+        } else {
+            serializer.collect_str(value)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Number(f64),
+            Text(String),
+        }
+        match Stored::deserialize(deserializer)? {
+            Stored::Number(value) => Ok(value),
+            Stored::Text(text) => match text.as_str() {
+                "NaN" => Ok(f64::NAN),
+                "inf" => Ok(f64::INFINITY),
+                "-inf" => Ok(f64::NEG_INFINITY),
+                _ => Err(D::Error::custom(format!("'{text}' is not a figure"))),
+            },
+        }
+    }
+}
+
 /// The figures of one run of one seed, each the mean over the run's samples.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Window {
     /// Mean of [`Metrics::mean_speed`](gameofme_sim::Metrics::mean_speed).
+    #[serde(with = "figure")]
     pub mean_speed: f64,
     /// Mean of [`GroupMetrics::at_speed_cap`](gameofme_sim::GroupMetrics::at_speed_cap).
+    #[serde(with = "figure")]
     pub at_speed_cap: f64,
     /// Mean of [`Metrics::clustered_fraction`](gameofme_sim::Metrics::clustered_fraction).
+    #[serde(with = "figure")]
     pub clustered_fraction: f64,
     /// Mean of [`Metrics::cluster_count`](gameofme_sim::Metrics::cluster_count).
+    #[serde(with = "figure")]
     pub cluster_count: f64,
     /// Mean of
     /// [`Metrics::largest_cluster_fraction`](gameofme_sim::Metrics::largest_cluster_fraction).
+    #[serde(with = "figure")]
     pub largest_cluster_fraction: f64,
     /// Mean of [`GroupMetrics::group_motion`](gameofme_sim::GroupMetrics::group_motion).
+    #[serde(with = "figure")]
     pub group_motion: f64,
 }
 
@@ -169,7 +229,8 @@ impl Window {
 }
 
 /// The figures of one seed.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SeedFigures {
     /// The seed both runs were spawned from.
     pub seed: u64,
@@ -189,7 +250,8 @@ impl SeedFigures {
 }
 
 /// Which of a seed's two runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Run {
     /// 2,000 steps, burn-in 1,000.
     Standard,
@@ -199,7 +261,8 @@ pub enum Run {
 
 /// The part of gate 6 that failed. Each compares the late run's mean over seeds with the
 /// standard run's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Drift {
     /// The ratio of the speeds is outside 0.8 to 1.25.
     Speed,
@@ -211,7 +274,8 @@ pub enum Drift {
 
 /// Why a candidate was rejected. The numbered gates are those of design section 2.3; the
 /// others reject figures that cannot be judged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Gate {
     /// There are no seeds to judge.
     NoSeeds,
@@ -269,7 +333,8 @@ pub enum Gate {
 }
 
 /// A candidate that passed every gate.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Judged {
     /// Its cell, from the standard run's means over seeds.
     pub cell: Cell,
@@ -703,6 +768,33 @@ mod tests {
         assert_eq!(Cell::of(5.0, 0.05).unwrap().to_string(), "s0c0");
         assert_eq!(Cell::of(20.0, 0.9).unwrap().to_string(), "s1c3");
         assert_eq!(Cell::of(180.0, 1.0).unwrap().to_string(), "s3c3");
+    }
+
+    #[test]
+    fn cells_and_figures_are_stored_so_that_they_read_back() {
+        for speed in 0..4 {
+            for clustered in 0..4 {
+                let cell = Cell { speed, clustered };
+                let text = serde_json::to_string(&cell).unwrap();
+                assert_eq!(text, format!("\"{cell}\""));
+                assert_eq!(serde_json::from_str::<Cell>(&text).unwrap(), cell);
+            }
+        }
+        for id in ["s4c0", "s0c4", "", "s0c0 "] {
+            assert!(serde_json::from_str::<Cell>(&format!("\"{id}\"")).is_err());
+        }
+
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0, 0.1, 3.0] {
+            let odd = Window {
+                group_motion: value,
+                ..GOOD
+            };
+            let text = serde_json::to_string(&odd).unwrap();
+            let back: Window = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.group_motion.to_bits(), value.to_bits(), "{text}");
+            let extra = text.replace("}", ",\"more\":1}");
+            assert!(serde_json::from_str::<Window>(&extra).is_err());
+        }
     }
 
     #[test]

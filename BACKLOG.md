@@ -717,11 +717,13 @@ To do, in order:
   by hand, so its script is not added to `.claude/settings.json`.
 - [x] Tasks 1 and 2 (group metrics in the core and the runner): built and reviewed on
   2026-12-25; the review's five small findings are fixed.
-- [ ] Tasks 3 to 7 (measure, genome, archive, store, confirm and holdout, night script). Tasks
-  3 and 4 are built and reviewed (2026-12-25; no scoring error found), and the review's findings
-  are fixed. For task 6: `ungated_cell` can fail for a library entry whose quality exists; decide
-  what `holdout` does then. For task 7: measure how long workers sit idle between the four stages
-  of a generation.
+- [x] Tasks 3 to 7 (measure, genome, archive, store, confirm and holdout, night script): built on
+  2026-12-25. Tasks 3 to 6 are reviewed and the findings fixed; the script was read by the main
+  session only.
+  Trial (`evolution-runs/trial`, seed 2, 3 generations of 48, killed once and resumed): 8 of 16
+  cells filled, 5 confirmed on seeds 5001-5016, 3 of them in target cells (`chasers`, `drifters`,
+  `boil`). Do not run `holdout` on it: that would spend the held-out seeds. A generation took 124
+  to 198 s, so a night of 150 takes about 5 to 8 hours, with the lid open and the charger connected.
 - [ ] Tasks 8 and 9 (the night run, a look at the elites, the library entries).
 - [ ] Tasks 10 to 12 (agent arm, comparison, closing the records).
 - [ ] Add the lines of the design's section 10 to the batch queue as the tasks finish.
@@ -810,6 +812,11 @@ Queue (add a line when a task finishes; remove it when it has been checked):
 - Particle look, window (`crates/app/src/render.rs`): dots are shaded discs with a halo. The user
   looked on 2026-12-25 and approved the look. Not reported: do six colours stay distinct in dense
   clusters, and does the frame rate hold at 1,000 particles?
+- Milestone 9, tasks 1 to 7 (the evolution search), beyond the lines of its design's section 10:
+  - Kill `start`, `resume` and `confirm` at random moments with a filled archive, at `--jobs` 1, 3
+    and 8, and compare the files byte for byte. Kill `holdout` on test seeds only.
+  - Exit code 3 on a real `--max-hours` stop; do debug and release builds share a fingerprint?
+  - The night script: a reboot during a run, a full disk, closing a real Terminal window.
 - Milestone 7, window: `cycle` and `chain`, and the panel's energy block and a save. The
   questions are in section 13.4 of the same document.
 
