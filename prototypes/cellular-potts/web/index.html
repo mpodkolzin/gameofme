@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cellular Potts prototype</title>
+<!-- An empty icon, so that the browser does not ask the server for one. -->
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex;
+    flex-direction: column;
+    background: #07080c;
+    color: #d8dce6;
+    font: 14px/1.4 system-ui, sans-serif;
+  }
+  #bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 10px 14px;
+    background: #171a23;
+  }
+  #bar[inert] { opacity: 0.5; }
+  button, select { font: inherit; color: inherit; background: #2a2f3d; border: 1px solid #485066;
+    border-radius: 4px; padding: 4px 10px; }
+  button:hover, select:hover { background: #363c4e; }
+  #pause { min-width: 5.5em; }
+  label { display: flex; align-items: center; gap: 6px; }
+  #numbers { font-variant-numeric: tabular-nums; }
+  #message { padding: 10px 14px; background: #5a1f24; white-space: pre-wrap; }
+  #message[hidden] { display: none; }
+  #stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+    overflow: hidden; }
+  canvas { display: block; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="pause">Pause</button>
+  <button id="step">Step</button>
+  <button id="restart">Restart</button>
+  <button id="next">Next seed</button>
+  <label>Cells
+    <select id="cells" autocomplete="off">
+      <option value="1" selected>1</option>
+      <option value="50">50</option>
+    </select>
+  </label>
+  <label><input id="act" type="checkbox" autocomplete="off" checked> Act</label>
+  <label>Speed
+    <select id="speed" autocomplete="off">
+      <option value="1">1 step per frame</option>
+      <option value="2" selected>2 steps per frame</option>
+      <option value="4">4 steps per frame</option>
+      <option value="8">8 steps per frame</option>
+      <option value="16">16 steps per frame</option>
+      <option value="32">32 steps per frame</option>
+    </select>
+  </label>
+  <span id="numbers">Seed <b id="seed">-</b> &nbsp; Step <b id="count">-</b> &nbsp;
+    <b id="rate">-</b> steps/s</span>
+</div>
+<div id="message" hidden></div>
+<div id="stage"><canvas id="canvas" width="1" height="1"></canvas></div>
+
+<script>
+"use strict";
+
+const WASM = "../target/wasm32-unknown-unknown/release/gameofme_potts.wasm";
+// No step begins later than this in a frame, so that a slow machine takes fewer steps per frame
+// and the page still answers.
+const MOST_MS_PER_FRAME = 12;
+// How often the measured speed is shown.
+const RATE_MS = 500;
+
+const element = (id) => document.getElementById(id);
+const canvas = element("canvas");
+const context = canvas.getContext("2d");
+
+let wasm = null;
+let seed = 1n;
+let paused = false;
+// Set by the first error after loading. Nothing runs after that.
+let stopped = false;
+// The steps taken since `rateFrom`, a time in ms. `rateFrom` is null when no count is running.
+let rateFrom = null;
+let rateSteps = 0;
+
+function fail(text) {
+  const message = element("message");
+  message.textContent = text;
+  message.hidden = false;
+}
+
+// Ends the run for good. An error inside the wasm code can leave the model half changed, so the
+// page offers no way to go on: `inert` turns the controls off.
+function stop(error) {
+  stopped = true;
+  console.error(error);
+  setPaused(true);
+  element("bar").inert = true;
+  fail(`The run stopped because of an error: ${error}\nReload the page to start again.`);
+}
+
+// `action` as a handler that shows its errors on the page.
+function guarded(action) {
+  return (argument) => {
+    if (stopped) {
+      return;
+    }
+    try {
+      action(argument);
+    } catch (error) {
+      stop(error);
+    }
+  };
+}
+
+function resetRate() {
+  rateFrom = null;
+  rateSteps = 0;
+  element("rate").textContent = paused ? "0" : "-";
+}
+
+function restart() {
+  const cells = element("cells").value;
+  if (wasm.start(Number(cells), seed, element("act").checked ? 1 : 0) !== 1) {
+    throw new Error(`the model refused to start with ${cells} cell(s) and seed ${seed}`);
+  }
+  canvas.width = wasm.width();
+  canvas.height = wasm.height();
+  element("seed").textContent = String(seed);
+  resetRate();
+  fit();
+  draw();
+}
+
+function draw() {
+  // The address first: drawing can grow the memory, which replaces `memory.buffer`.
+  const address = wasm.picture();
+  const bytes = new Uint8ClampedArray(wasm.memory.buffer, address, wasm.picture_len());
+  // `putImageData` copies the bytes at once, so nothing keeps this view.
+  context.putImageData(new ImageData(bytes, canvas.width, canvas.height), 0, 0);
+  element("count").textContent = String(wasm.step_count());
+}
+
+// The largest size at which every site is the same whole number of screen pixels. Only a window
+// with less than one screen pixel per site gets a picture that is scaled down.
+function fit() {
+  const stage = element("stage");
+  const density = window.devicePixelRatio || 1;
+  const room = Math.min(stage.clientWidth / canvas.width, stage.clientHeight / canvas.height);
+  const pixels = room * density;
+  const site = (pixels >= 1 ? Math.floor(pixels) : pixels) / density;
+  canvas.style.width = `${canvas.width * site}px`;
+  canvas.style.height = `${canvas.height * site}px`;
+}
+
+function setPaused(value) {
+  paused = value;
+  element("pause").textContent = paused ? "Resume" : "Pause";
+  resetRate();
+}
+
+// The browser stops calling this for a hidden tab. The number of steps does not depend on the
+// time that passed, so there is nothing to catch up with when the tab is shown again.
+function frame(now) {
+  if (!paused) {
+    const wanted = Number(element("speed").value);
+    const begin = performance.now();
+    let taken = 0;
+    do {
+      wasm.step();
+      taken += 1;
+    } while (taken < wanted && performance.now() - begin < MOST_MS_PER_FRAME);
+    draw();
+
+    if (rateFrom === null) {
+      rateFrom = now;
+    } else {
+      rateSteps += taken;
+      if (now - rateFrom >= RATE_MS) {
+        element("rate").textContent = String(Math.round(1000 * rateSteps / (now - rateFrom)));
+        rateFrom = now;
+        rateSteps = 0;
+      }
+    }
+  }
+  requestAnimationFrame(guarded(frame));
+}
+
+async function load() {
+  // "no-cache" asks the server whether the file changed, so a new build shows on reload.
+  const answer = await fetch(WASM, { cache: "no-cache" });
+  if (!answer.ok) {
+    throw new Error(`${WASM}: ${answer.status} ${answer.statusText}`);
+  }
+  const { instance } = await WebAssembly.instantiate(await answer.arrayBuffer(), {});
+  return instance.exports;
+}
+
+function begin(exports) {
+  wasm = exports;
+
+  element("pause").addEventListener("click", guarded(() => setPaused(!paused)));
+  element("step").addEventListener("click", guarded(() => {
+    setPaused(true);
+    wasm.step();
+    draw();
+  }));
+  element("restart").addEventListener("click", guarded(restart));
+  element("next").addEventListener("click", guarded(() => {
+    seed += 1n;
+    restart();
+  }));
+  element("cells").addEventListener("change", guarded(restart));
+  element("act").addEventListener("change", guarded(restart));
+  element("speed").addEventListener("change", guarded(resetRate));
+  window.addEventListener("resize", guarded(fit));
+  document.addEventListener("visibilitychange", guarded(resetRate));
+
+  restart();
+  requestAnimationFrame(guarded(frame));
+}
+
+load().then(guarded(begin), (error) => fail(
+  `The model did not load: ${error.message}\n` +
+  "Build the wasm file and open this page through the local server, as README.md says."));
+</script>
+</body>
+</html>

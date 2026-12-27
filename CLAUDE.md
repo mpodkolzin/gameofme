@@ -133,6 +133,12 @@ uses it. The design, the result and the tuning rounds are in `docs/design/08-ada
   Measured grid step in that world: 1.1 ms at 1,000 particles, 4.7 ms at 2,000 and 35 ms at
   5,000 (a 60 Hz step has 16.7 ms), so the count could rise to about 2,000 to 3,000; raising
   it changes the picture and needs a person at the window.
+- `prototypes/cellular-potts/` (`gameofme-potts`): the milestone 10 prototype, a Cellular Potts model
+  of crawling cells with the Act extension, and a plain web page to watch it. It is its own
+  workspace, so the root `cargo test`, clippy and both hooks do not cover it: run them with
+  `--manifest-path prototypes/cellular-potts/Cargo.toml`, plus `web/check.mjs` with Node. Its
+  `README.md` has the commands; the design and results are in
+  `docs/design/10-cellular-potts-prototype.md`. Its held-out seeds 101-116 are spent.
 - `.claude/agents/`: the project's agent definitions, listed under "Working with agents".
 - `.claude/skills/run-app/`: a skill describing how to launch the app, for people and agents.
 - `.claude/skills/score-controller/`: a skill with the one fixed command that scores a controller,

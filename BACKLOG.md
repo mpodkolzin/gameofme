@@ -753,13 +753,18 @@ Loose ends from before this milestone:
 - [ ] The harness log server failed to connect on 2026-12-24, so that session logged nothing
   there, including no handoff.
 
-## 10. Second engine (soft bodies), exploratory (prototype being designed)
+## 10. Second engine (soft bodies), exploratory (prototype in progress)
 
 Started on 2026-12-27 at the user's word, while milestone 9 waits for its night run. The
 research pass was done the same day by four researchers in parallel; its result is
 `docs/design/10-second-engine-research.md`. On 2026-12-27 the user chose
-Cellular Potts with the Act extension and asked for a prototype. Next: its design, then a standalone
-prototype crate that leaves the core, the rule files and the runner alone until milestone 9's runs
+Cellular Potts with the Act extension and asked for a prototype. The design is
+`docs/design/10-cellular-potts-prototype.md`; its tasks 1 to 6 are built and reviewed, with the defaults of its
+section 9 (the user has not answered those questions). The results are in its section 10: every
+criterion for the active cells passed on tuning and held-out seeds, and one held-out control run
+missed one limit, so strictly the held-out test did not pass. The user has yet to judge the look
+(task 7). It is a standalone
+prototype crate, `prototypes/cellular-potts/`, that leaves the core, the rule files and the runner alone until milestone 9's runs
 are done.
 
 Raised by the user on 2026-12-15 as something to explore eventually: amoeba-like bodies whose
@@ -843,6 +848,9 @@ Queue (add a line when a task finishes; remove it when it has been checked):
   - The night script: a reboot during a run, a full disk, closing a real Terminal window.
 - Milestone 9, task 10 (the agent arm): `step` with a wrong `--proposals` directory on a full-size
   external run (nothing may be spent), and the `unusable` counts in the real nine-run `compare`.
+- Milestone 10, the Cellular Potts prototype: runs of 100,000 steps, many more seeds, a full check for
+  a bias of the grid's directions, the state hashes in the browser and natively over more steps and
+  seeds and on a machine that is not ARM, and the step time in a real browser.
 - Milestone 7, window: `cycle` and `chain`, and the panel's energy block and a save. The
   questions are in section 13.4 of the same document.
 

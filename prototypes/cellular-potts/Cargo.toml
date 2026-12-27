@@ -1,0 +1,23 @@
+[package]
+name = "gameofme-potts"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so the root workspace and its Cargo.lock never see this crate.
+[workspace]
+resolver = "3"
+
+# `cdylib` is the wasm file that the web page loads; `rlib` is for the program and the tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+# Only the `potts` program writes files, and it is never built for the browser.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+png = "0.18"
+
+# The tests step whole lattices, which is slow unoptimised.
+[profile.dev]
+opt-level = 2

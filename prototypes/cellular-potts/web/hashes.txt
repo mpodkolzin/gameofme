@@ -1,0 +1,6 @@
+# State hashes of the native build, checked by tests/web_hashes.rs and compared by check.mjs.
+# cells act seed steps hash
+1 on 1 200 ff89ee87c333f72f
+1 off 1 200 c54c6ed86b4e37ec
+50 on 1 200 59be9234770c9e66
+50 off 1 200 f194779a7ac5c986
