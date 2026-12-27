@@ -96,7 +96,8 @@ uses it. The design, the result and the tuning rounds are in `docs/design/08-ada
 - `crates/runner` (`gameofme-runner`, binary `gameofme-run`): steps a rule file over several
   seeds and prints metrics as one JSON document, byte-identical for the same build and
   arguments. `run()` is a library function so later code can score rule sets in-process. Uses
-  `serde` and `serde_json`. Third-party dependencies are allowed in these two crates only.
+  `serde` and `serde_json`. Third-party dependencies are allowed in these two crates only
+  (besides the app's Bevy, and `png` for the example program of `crates/potts`).
   With `--population-every N` each run also carries per-colour counts over time and figures
   from them (`survived`, and per colour amplitude, cycles, period and phase; module
   `population`), and the summary a survival fraction; a rule set with
@@ -133,12 +134,19 @@ uses it. The design, the result and the tuning rounds are in `docs/design/08-ada
   Measured grid step in that world: 1.1 ms at 1,000 particles, 4.7 ms at 2,000 and 35 ms at
   5,000 (a 60 Hz step has 16.7 ms), so the count could rise to about 2,000 to 3,000; raising
   it changes the picture and needs a person at the window.
-- `prototypes/cellular-potts/` (`gameofme-potts`): the milestone 10 prototype, a Cellular Potts model
-  of crawling cells with the Act extension, and a plain web page to watch it. It is its own
-  workspace, so the root `cargo test`, clippy and both hooks do not cover it: run them with
-  `--manifest-path prototypes/cellular-potts/Cargo.toml`, plus `web/check.mjs` with Node. Its
-  `README.md` has the commands; the design and results are in
-  `docs/design/10-cellular-potts-prototype.md`. Its held-out seeds 101-116 are spent.
+- `crates/potts` (`gameofme-potts`): the second engine (milestone 10), a deterministic Cellular Potts
+  model of crawling cells with the Act extension, accepted by the user on 2026-12-27. The library has
+  no dependencies and its own `Rng`, `exp` and logarithm table, so native and WebAssembly states are
+  identical; `web/hashes.txt` pins them. `PottsParams` holds the parameters, several kinds of cell
+  and the adhesion matrix as plain data; there is no file format yet. `render` is the only definition
+  of the look. `examples/potts.rs` has `measure` (gates fixed in the design) and `sheet` (a PNG of
+  frames). Behind the feature `web-page` it also builds a plain web page; its `README.md` has the
+  commands. The held-out seeds 101-116 are spent. Designs: `docs/design/10-cellular-potts-prototype.md`
+  and `11-potts-in-bevy.md`.
+- `crates/app/src/bin/gameofme-potts/`: the Bevy window for those cells, a second program in the
+  `gameofme` package. It shares only the camera with the particle app, through the small library
+  `crates/app/src/lib.rs` (`gameofme_app`), and contains no simulation logic. The two engines have
+  no common trait yet.
 - `.claude/agents/`: the project's agent definitions, listed under "Working with agents".
 - `.claude/skills/run-app/`: a skill describing how to launch the app, for people and agents.
 - `.claude/skills/score-controller/`: a skill with the one fixed command that scores a controller,
@@ -207,6 +215,10 @@ cargo run -p gameofme                       # open the app window, seed 1
 cargo run -p gameofme -- 42                 # a specific seed
 cargo run -p gameofme -- 42 --rules rules/sample.toml   # the app with a rule file
 cargo run -p gameofme -- --help             # usage and the key list; opens no window
+cargo run -p gameofme --bin gameofme-potts  # the window of the second engine, the Cellular Potts cells
+cargo run -p gameofme --bin gameofme-potts -- 42 --cells 50 --no-act   # a seed, 50 cells, the Act term off; --help lists the keys
+cargo run -q --release -p gameofme-potts --example potts -- measure --cells 1 --seeds 1-8   # the cells' figures against their gates; --act 0 is the control
+cargo clippy -p gameofme-potts --lib --features web-page --target wasm32-unknown-unknown -- -D warnings   # a gate on every change to crates/potts: nothing else compiles its web exports
 cargo run -q --release -p gameofme-runner -- rules/sample.toml   # metrics as JSON, 5 seeds, about 2.5 s
 cargo run -q --release -p gameofme-runner -- rules/sample.toml --seeds 1-3 --steps 500 --burn-in 300 --particles 300 --world 876x493   # quick: same density, about 15 times less work
 cargo run -q --release -p gameofme-runner -- rules/sample.toml --steps 0   # the spawn alone: the no-structure baseline

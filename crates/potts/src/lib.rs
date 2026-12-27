@@ -33,7 +33,7 @@ mod metrics;
 mod model;
 mod params;
 mod picture;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(feature = "web-page", target_arch = "wasm32"))]
 mod web;
 
 pub use lattice::{Lattice, MEDIUM};

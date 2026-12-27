@@ -1,26 +1,31 @@
 # Cellular Potts prototype
 
 Amoeba-like cells on a grid, after the Act model. The design, the sources and the measured results
-are in `docs/design/10-cellular-potts-prototype.md`. This crate has its own workspace, so the
-commands of the root project do not reach it. Run everything below from the repository root.
+are in `docs/design/10-cellular-potts-prototype.md`. Run everything below from the repository root.
 
 ## The web page
 
-Build once, and again after a change to the Rust code:
+Build, and copy the page and the wasm file into `crates/potts/out/web/`, which git ignores. Do it once,
+and again after a change to the Rust code or to `web/index.html`:
 
 ```bash
-cargo build --release --lib --target wasm32-unknown-unknown --manifest-path prototypes/cellular-potts/Cargo.toml
+cargo rustc --release -p gameofme-potts --lib --features web-page --crate-type cdylib --target wasm32-unknown-unknown
+mkdir -p crates/potts/out/web
+cp crates/potts/web/index.html target/wasm32-unknown-unknown/release/gameofme_potts.wasm crates/potts/out/web/
 ```
 
-If the target is missing, `rustup target add wasm32-unknown-unknown` installs it. Then serve the
-crate's directory to this machine only, and stop the server with Ctrl+C:
+If the target is missing, `rustup target add wasm32-unknown-unknown` installs it. Then serve that
+directory, to this machine only. Stop the server with Ctrl+C:
 
 ```bash
-python3 -m http.server 8000 --bind 127.0.0.1 --directory prototypes/cellular-potts
+python3 -m http.server 8000 --bind 127.0.0.1 --directory crates/potts/out/web
 ```
 
-Open <http://127.0.0.1:8000/web/>. The page needs the server, because a browser does not let a page
-opened as a file load the wasm file. It loads nothing else.
+Do not serve the repository root instead: any local program could then read all of it, `.git/`
+included, and perhaps a hostile website could too.
+
+Open <http://127.0.0.1:8000/>. The page needs the server, because a browser
+does not let a page opened as a file load the wasm file. It loads nothing else.
 
 | Control | What it does |
 |---|---|
@@ -49,15 +54,15 @@ cell that leaves on one side comes in on the other.
 ## Checks
 
 ```bash
-M=prototypes/cellular-potts/Cargo.toml
-cargo fmt --manifest-path $M --check
-cargo test --manifest-path $M
-cargo clippy --manifest-path $M --all-targets -- -D warnings
-cargo clippy --manifest-path $M --lib --target wasm32-unknown-unknown -- -D warnings
-node prototypes/cellular-potts/web/check.mjs
+cargo fmt --check
+cargo test -p gameofme-potts
+cargo clippy -p gameofme-potts --all-targets -- -D warnings
+cargo clippy -p gameofme-potts --lib --features web-page --target wasm32-unknown-unknown -- -D warnings
+node crates/potts/web/check.mjs
 ```
 
-`check.mjs` needs the wasm build from above. It compares the state after 200 steps with the native
+`check.mjs` needs `crates/potts/out/web/` filled as above, and fails when a copy there is out of date.
+It compares the state after 200 steps with the native
 hashes in `web/hashes.txt`, which `cargo test` holds the native build to, and checks the picture's
 size and content and the names that the page uses. It also runs the page's script on a stand-in for
 the browser, to check that an error after loading is shown and stops the run. It cannot tell whether the page looks right.
@@ -65,5 +70,5 @@ the browser, to check that an error after loading is shown and stops the run. It
 ## Measuring and drawing without a browser
 
 ```bash
-cargo run -q --release --manifest-path prototypes/cellular-potts/Cargo.toml --bin potts -- --help
+cargo run -q --release -p gameofme-potts --example potts -- --help
 ```

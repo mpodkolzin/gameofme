@@ -2804,9 +2804,17 @@ name = "gameofme"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "gameofme-potts",
  "gameofme-rules",
  "gameofme-runner",
  "gameofme-sim",
+]
+
+[[package]]
+name = "gameofme-potts"
+version = "0.1.0"
+dependencies = [
+ "png",
 ]
 
 [[package]]

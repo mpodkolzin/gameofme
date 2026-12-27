@@ -2,9 +2,15 @@
 name = "gameofme"
 version.workspace = true
 edition.workspace = true
+default-run = "gameofme"
+
+# Not `gameofme`: that is the name of the program.
+[lib]
+name = "gameofme_app"
 
 [dependencies]
 bevy = "0.20"
+gameofme-potts = { path = "../potts" }
 gameofme-rules = { path = "../rules" }
 gameofme-sim = { path = "../sim" }
 

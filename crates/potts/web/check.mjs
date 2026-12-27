@@ -1,5 +1,6 @@
 // Checks the wasm file and the page as far as that goes without a browser. Needs Node only:
-//   node prototypes/cellular-potts/web/check.mjs
+//   node crates/potts/web/check.mjs
+// Build the wasm file and fill out/web/ first, as README.md says.
 // The exit code is 0 when everything holds. The step time is printed, not judged.
 
 import assert from "node:assert/strict";
@@ -8,7 +9,16 @@ import { Script, createContext } from "node:vm";
 
 const read = (path, encoding) => readFile(new URL(path, import.meta.url), encoding);
 
-const bytes = await read("../target/wasm32-unknown-unknown/release/gameofme_potts.wasm");
+// out/web/ is what the server shows. Its copies must be those of the latest build and page.
+const bytes = await read("../out/web/gameofme_potts.wasm");
+const page = await read("../out/web/index.html", "utf8");
+const built = await read("../../../target/wasm32-unknown-unknown/release/gameofme_potts.wasm");
+assert.ok(bytes.equals(built), "out/web/ has an old wasm file: copy it again");
+assert.equal(page, await read("index.html", "utf8"), "out/web/ has an old page: copy it again");
+const address = page.match(/^const WASM = "(.*)";$/m)?.[1];
+assert.equal(address, "gameofme_potts.wasm", "the page asks for a file that out/web/ lacks");
+console.log("ok  out/web/ holds the latest page and wasm file");
+
 const { module, instance } = await WebAssembly.instantiate(bytes, {});
 const wasm = instance.exports;
 assert.deepEqual(WebAssembly.Module.imports(module), [], "the module imports something");
@@ -61,7 +71,6 @@ for (const line of cases) {
     `${drawn} pixels show a cell`);
 }
 
-const page = await read("index.html", "utf8");
 const scripts = [...page.matchAll(/<script>(.*?)<\/script>/gs)];
 assert.equal(scripts.length, 1);
 const code = scripts[0][1];

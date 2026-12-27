@@ -1,0 +1,21 @@
+[package]
+name = "gameofme-potts"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+# The exports that the web page calls. They are unmangled functions such as `step`, so they stay
+# out of every other wasm file; README.md has the command that builds the page's file.
+web-page = []
+
+# The library has no third-party dependency. Only the example below writes pictures.
+[dependencies]
+
+[dev-dependencies]
+png = "0.18"
+
+[[example]]
+name = "potts"
+# Without this, `cargo test` builds the example and does not run its tests.
+test = true

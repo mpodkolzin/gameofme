@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sim", "crates/rules", "crates/runner", "crates/app"]
+members = ["crates/sim", "crates/rules", "crates/runner", "crates/potts", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,4 +11,8 @@ edition = "2024"
 opt-level = 1
 
 [profile.dev.package."*"]
+opt-level = 3
+
+# "*" leaves out workspace members, and the Potts tests step whole lattices.
+[profile.dev.package.gameofme-potts]
 opt-level = 3

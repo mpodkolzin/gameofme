@@ -753,7 +753,7 @@ Loose ends from before this milestone:
 - [ ] The harness log server failed to connect on 2026-12-24, so that session logged nothing
   there, including no handoff.
 
-## 10. Second engine (soft bodies), exploratory (prototype in progress)
+## 10. Second engine: Cellular Potts cells (prototype accepted; Bevy version being built)
 
 Started on 2026-12-27 at the user's word, while milestone 9 waits for its night run. The
 research pass was done the same day by four researchers in parallel; its result is
@@ -762,10 +762,14 @@ Cellular Potts with the Act extension and asked for a prototype. The design is
 `docs/design/10-cellular-potts-prototype.md`; its tasks 1 to 6 are built and reviewed, with the defaults of its
 section 9 (the user has not answered those questions). The results are in its section 10: every
 criterion for the active cells passed on tuning and held-out seeds, and one held-out control run
-missed one limit, so strictly the held-out test did not pass. The user has yet to judge the look
-(task 7). It is a standalone
-prototype crate, `prototypes/cellular-potts/`, that leaves the core, the rule files and the runner alone until milestone 9's runs
-are done.
+missed one limit, so strictly the held-out test did not pass. The user watched the web page on
+2026-12-27 and accepted the look ("great as a baseline, we'll build more on top of it"), so task 7 is
+closed and Cellular Potts is the second engine. Next, at the user's word: the engine in Bevy,
+designed in `docs/design/11-potts-in-bevy.md`. Its tasks 1 to 4 were built the same day: the prototype
+moved to `crates/potts`, and `gameofme-potts` in `crates/app` opens the window. The user has yet to
+look at it. Until milestone 9's runs are done, `crates/sim`, `crates/rules`, `crates/runner`, `rules/`
+and the locked versions stay as they are; `gameofme-evolve` was byte-identical before and after.
+Likely next: several kinds of cell with an adhesion matrix, then chasing or division.
 
 Raised by the user on 2026-12-15 as something to explore eventually: amoeba-like bodies whose
 shape is part of the physics, not only of the drawing, possibly with a different rules engine
@@ -851,6 +855,8 @@ Queue (add a line when a task finishes; remove it when it has been checked):
 - Milestone 10, the Cellular Potts prototype: runs of 100,000 steps, many more seeds, a full check for
   a bias of the grid's directions, the state hashes in the browser and natively over more steps and
   seeds and on a machine that is not ARM, and the step time in a real browser.
+- Milestone 10, the Bevy window: long runs; 50 cells at 1,920 steps per second, which should slow
+  down and not freeze; its CPU use against the particle app; the program in a real browser.
 - Milestone 7, window: `cycle` and `chain`, and the panel's energy block and a save. The
   questions are in section 13.4 of the same document.
 

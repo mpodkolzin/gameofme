@@ -5,6 +5,7 @@
 //! steps does not depend on the frame rate.
 
 use bevy::prelude::*;
+use gameofme_app::camera::WorldSize;
 use gameofme_sim::{Params, Particles, Rng, RuleSet, SimError, Simulation, World as SimWorld};
 
 /// What the app needs to know to build a simulation.
@@ -147,6 +148,8 @@ impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
         let sim = build_for(&self.config, self.seed, self.rules.as_ref())
             .expect("the simulation config given to SimPlugin must be valid");
+        let world_size = Vec2::new(sim.world().width(), sim.world().height());
+        app.insert_resource(WorldSize(world_size));
         app.insert_resource(SimState {
             sim,
             seed: self.seed,
@@ -218,11 +221,15 @@ mod tests {
     }
 
     fn headless() -> App {
+        headless_with_config(small())
+    }
+
+    fn headless_with_config(config: SimConfig) -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<KeyCode>>()
             .add_plugins(SimPlugin {
-                config: small(),
+                config,
                 seed: 7,
                 rules: None,
             });
@@ -253,6 +260,26 @@ mod tests {
 
     fn steps(app: &App) -> u64 {
         app.world().resource::<SimState>().sim.step_count()
+    }
+
+    #[test]
+    fn the_camera_is_given_the_size_of_the_world() {
+        // The default world, and one that differs from it in both directions.
+        for (world_width, world_height) in [(1600.0, 900.0), (700.0, 1100.0)] {
+            let mut app = headless_with_config(SimConfig {
+                world_width,
+                world_height,
+                ..small()
+            });
+            let size = *app.world().resource::<WorldSize>();
+            assert_eq!(size, WorldSize(Vec2::new(world_width, world_height)));
+            app.world_mut()
+                .resource_mut::<SimState>()
+                .restart(8)
+                .unwrap();
+            app.update();
+            assert_eq!(*app.world().resource::<WorldSize>(), size);
+        }
     }
 
     #[test]

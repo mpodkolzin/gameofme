@@ -3,7 +3,6 @@
 //! This file only assembles the app. The simulation itself lives in `gameofme-sim`; the
 //! modules here step it, draw it and move the camera, and compute no forces.
 
-mod camera;
 mod controls;
 mod edit;
 mod host;
@@ -21,9 +20,9 @@ mod verifier_m6;
 mod verifier_m7;
 
 use bevy::prelude::*;
+use gameofme_app::camera::CameraPlugin;
 use gameofme_sim::RuleSet;
 
-use crate::camera::CameraPlugin;
 use crate::controls::{ControlsPlugin, LibraryEntry};
 use crate::host::{Host, HostRes, NativeHost};
 use crate::hud::HudPlugin;

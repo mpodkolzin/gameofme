@@ -8,6 +8,12 @@ description: Launch the gameofme Bevy app to watch the particle simulation, or t
 The app is the `gameofme` binary in `crates/app`. It opens a window and draws the simulation
 core's particles.
 
+A second binary in the same package, `gameofme-potts`, shows the Cellular Potts cells of
+`crates/potts`. Start it with `cargo run -p gameofme --bin gameofme-potts`; it takes a seed,
+`--cells 1|50` and `--no-act`, and `--help` lists its keys. The rest of this skill describes the
+particle app; for an agent's smoke test of the second one, use `./target/debug/gameofme-potts` in the
+script below. A window takes the user's keyboard focus, so open one only when it is needed.
+
 ## For a person
 
 ```bash
