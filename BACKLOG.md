@@ -725,8 +725,8 @@ To do, in order:
   `boil`). Do not run `holdout` on it: that would spend the held-out seeds. A generation took 124
   to 198 s, so a night of 150 takes about 5 to 8 hours, with the lid open and the charger connected.
 - [ ] Tasks 8 and 9 (the night run, a look at the elites, the library entries). Ready to start;
-  the user put the night run off on 2026-12-25. Before it, a person looks at the trial's elites in
-  the window (`evolution-runs/trial/elites/`): if they look dull, the measure is wrong.
+  the user put the night run off on 2026-12-25. The user looked at the trial's five elites in the
+  window on 2026-12-27 and saw different group behaviours, so the measure stands.
 - [ ] Tasks 10 to 12 (agent arm, comparison, closing the records). Task 10
   (`step`, the skill `evolution-agent-arm`) was built on 2026-12-25, ahead of the night run, and
   reviewed and fixed on 2026-12-27. For task 11: the agent has `CLAUDE.md` in its context, which describes some library
@@ -738,7 +738,7 @@ Handoff, 2026-12-27 (the harness log was not connected). Pick up here:
 1. Task 10 is reviewed and its findings are fixed: `step` refuses a proposals directory without a
    `*.toml` file, its errors name no seed, and `compare` reports the places lost to unusable files.
    The fixes themselves were checked by the main session, not by a second review.
-2. The user looks at `evolution-runs/trial/elites/` in the window, then starts the night run with
+2. The trial's elites were looked at on 2026-12-27. The user starts the night run with
    `scripts/evolve-night.sh night1` (lid open, charger connected). It builds from the working tree,
    so do not start it with the tree half-changed.
 3. Task 11 waits for the night run's result. Start its three agent sessions with the harness server
@@ -753,15 +753,22 @@ Loose ends from before this milestone:
 - [ ] The harness log server failed to connect on 2026-12-24, so that session logged nothing
   there, including no handoff.
 
-## 10. Second engine (soft bodies), exploratory
+## 10. Second engine (soft bodies), exploratory (prototype being designed)
+
+Started on 2026-12-27 at the user's word, while milestone 9 waits for its night run. The
+research pass was done the same day by four researchers in parallel; its result is
+`docs/design/10-second-engine-research.md`. On 2026-12-27 the user chose
+Cellular Potts with the Act extension and asked for a prototype. Next: its design, then a standalone
+prototype crate that leaves the core, the rule files and the runner alone until milestone 9's runs
+are done.
 
 Raised by the user on 2026-12-15 as something to explore eventually: amoeba-like bodies whose
 shape is part of the physics, not only of the drawing, possibly with a different rules engine
-entirely. Exploratory: no model is chosen, nothing is designed, and its place after milestone
+entirely. Exploratory: its place after milestone
 9 is a default, not a decision.
 
-- **Candidate models,** from nearest to the present one to furthest. None has been researched
-  for this project yet:
+- **Candidate models,** from nearest to the present one to furthest. Written before the
+  research, which corrects some of it:
   - Particle life with bonds: particles that come close form spring links, with a limit per
     species, so chains can close into membranes. Extends the present model.
   - Particle Lenia: particles move down the gradient of an energy computed from a smooth
