@@ -50,25 +50,25 @@ use crate::{SeedRun, Spread, spread};
 pub const MEASURE_VERSION: u32 = 1;
 
 /// Gate 1: the lowest mean speed.
-const MIN_SPEED: f64 = 5.0;
+pub(super) const MIN_SPEED: f64 = 5.0;
 /// Gate 2: the highest mean speed, as a share of the speed cap.
-const MAX_SPEED_SHARE: f64 = 0.9;
+pub(super) const MAX_SPEED_SHARE: f64 = 0.9;
 /// Gate 2: the highest share of particles at the speed cap.
-const MAX_AT_SPEED_CAP: f64 = 0.05;
+pub(super) const MAX_AT_SPEED_CAP: f64 = 0.05;
 /// Gate 3: the lowest clustered fraction.
-const MIN_CLUSTERED: f64 = 0.05;
+pub(super) const MIN_CLUSTERED: f64 = 0.05;
 /// Gate 3: the lowest mean cluster count.
-const MIN_CLUSTERS: f64 = 3.0;
+pub(super) const MIN_CLUSTERS: f64 = 3.0;
 /// Gate 4: the highest share of particles in the largest cluster.
-const MAX_LARGEST: f64 = 0.25;
+pub(super) const MAX_LARGEST: f64 = 0.25;
 /// Gate 5: the highest standard deviation of speed across seeds, as a share of its mean.
-const MAX_SPEED_SPREAD: f64 = 0.2;
+pub(super) const MAX_SPEED_SPREAD: f64 = 0.2;
 /// Gate 6: the allowed ratios of a late mean to the standard one.
-const DRIFT_RATIOS: RangeInclusive<f64> = 0.8..=1.25;
+pub(super) const DRIFT_RATIOS: RangeInclusive<f64> = 0.8..=1.25;
 /// Gate 6: the cluster counts are compared when either run's mean is at least this.
 const DRIFT_MIN_CLUSTERS: f64 = 5.0;
 /// Gate 6: the largest change of the clustered fraction.
-const MAX_CLUSTERED_CHANGE: f64 = 0.10;
+pub(super) const MAX_CLUSTERED_CHANGE: f64 = 0.10;
 
 /// The lower edges of the cells' speed bands; the last band ends at [`SPEED_TOP`].
 const SPEED_EDGES: [f64; 4] = [5.0, 15.0, 30.0, 60.0];
@@ -241,7 +241,8 @@ pub struct SeedFigures {
 }
 
 impl SeedFigures {
-    fn window(&self, run: Run) -> Option<&Window> {
+    /// The figures of one of the two runs; `None` for a late run that has not been done.
+    pub fn window(&self, run: Run) -> Option<&Window> {
         match run {
             Run::Standard => Some(&self.standard),
             Run::Late => self.late.as_ref(),

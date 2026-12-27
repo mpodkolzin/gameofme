@@ -724,9 +724,26 @@ To do, in order:
   cells filled, 5 confirmed on seeds 5001-5016, 3 of them in target cells (`chasers`, `drifters`,
   `boil`). Do not run `holdout` on it: that would spend the held-out seeds. A generation took 124
   to 198 s, so a night of 150 takes about 5 to 8 hours, with the lid open and the charger connected.
-- [ ] Tasks 8 and 9 (the night run, a look at the elites, the library entries).
-- [ ] Tasks 10 to 12 (agent arm, comparison, closing the records).
+- [ ] Tasks 8 and 9 (the night run, a look at the elites, the library entries). Ready to start;
+  the user put the night run off on 2026-12-25. Before it, a person looks at the trial's elites in
+  the window (`evolution-runs/trial/elites/`): if they look dull, the measure is wrong.
+- [ ] Tasks 10 to 12 (agent arm, comparison, closing the records). Task 10
+  (`step`, the skill `evolution-agent-arm`) was built on 2026-12-25, ahead of the night run, and
+  reviewed and fixed on 2026-12-27. For task 11: the agent has `CLAUDE.md` in its context, which describes some library
+  entries in words; state that beside the result.
 - [ ] Add the lines of the design's section 10 to the batch queue as the tasks finish.
+
+Handoff, 2026-12-27 (the harness log was not connected). Pick up here:
+
+1. Task 10 is reviewed and its findings are fixed: `step` refuses a proposals directory without a
+   `*.toml` file, its errors name no seed, and `compare` reports the places lost to unusable files.
+   The fixes themselves were checked by the main session, not by a second review.
+2. The user looks at `evolution-runs/trial/elites/` in the window, then starts the night run with
+   `scripts/evolve-night.sh night1` (lid open, charger connected). It builds from the working tree,
+   so do not start it with the tree half-changed.
+3. Task 11 waits for the night run's result. Start its three agent sessions with the harness server
+   and its hooks off, since the shared log would carry one run's ideas into the next, and leave the
+   source unchanged until all nine runs are done. `holdout` only on the user's word.
 
 Loose ends from before this milestone:
 
@@ -817,6 +834,8 @@ Queue (add a line when a task finishes; remove it when it has been checked):
     and 8, and compare the files byte for byte. Kill `holdout` on test seeds only.
   - Exit code 3 on a real `--max-hours` stop; do debug and release builds share a fingerprint?
   - The night script: a reboot during a run, a full disk, closing a real Terminal window.
+- Milestone 9, task 10 (the agent arm): `step` with a wrong `--proposals` directory on a full-size
+  external run (nothing may be spent), and the `unusable` counts in the real nine-run `compare`.
 - Milestone 7, window: `cycle` and `chain`, and the panel's energy block and a save. The
   questions are in section 13.4 of the same document.
 

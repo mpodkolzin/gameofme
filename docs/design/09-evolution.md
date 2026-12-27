@@ -350,13 +350,13 @@ Three strategies share one evaluator, one archive and one budget. They differ on
 2. The agent writes up to 24 rule files to a proposals directory, with one sentence each on what it expects.
 3. `step DIR --proposals PDIR` scores them and records the generation.
 
-An invalid file, a gene outside section 3's ranges or a missing file uses up its place in the budget. More than 24 files are refused.
+An invalid file, a gene outside section 3's ranges or a missing file uses up its place in the budget. More than 24 files are refused, and so is a directory without one regular `*.toml` file; neither uses up anything.
 
 **Rules for the agent,** held in a new skill `evolution-agent-arm`: do not run the simulator in any other way, do not read `rules/`, other runs or this document's figures, and do not name seeds. These are instructions and are not enforced, so the transcript must be checked. Each of the three runs uses a fresh session.
 
 **Score of a run:** `compare` re-runs its final elites on seeds 6101-6108. It adds up the mean quality of those that pass every gate, counting only the best per cell.
 
-**An arm wins** when its worst run beats the other arm's best run. With 3 runs each, that has a 1 in 20 chance of happening by luck. Anything else is reported as "no difference shown". Also report compute used and which cells each arm filled.
+**An arm wins** when its worst run beats the other arm's best run. With 3 runs each, that has a 1 in 20 chance of happening by luck. Anything else is reported as "no difference shown". Also report compute used, which cells each arm filled, and how many places each run lost to unusable proposals.
 
 ## 7. Getting winners into the library
 

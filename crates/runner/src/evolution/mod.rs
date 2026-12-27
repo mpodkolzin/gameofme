@@ -4,20 +4,24 @@
 //! - [`genome`]: how new rule sets are made, at random or from existing ones.
 //! - [`archive`]: the best rule set of each kind, and one generation of the search: propose,
 //!   evaluate, insert.
+//! - [`proposal`]: the rule files that somebody outside this program proposes for a generation.
 //! - [`store`]: a run on disk, one file per generation, from which it can be resumed.
 //! - [`judge`]: what a finished run is worth: confirmation, the held-out test against the
 //!   library, and the comparison of strategies.
+//! - [`brief`]: what `show` prints about an external run, for the one who proposes.
 //! - [`cli`]: the `gameofme-evolve` command line, with the clock behind its progress lines.
 //!
-//! The first three are functions of their arguments and touch no file, clock or global random
+//! [`measure`], [`genome`] and [`archive`] are functions of their arguments and touch no file, clock or global random
 //! number generator, and neither does [`judge`]. In them only the `evaluate` and
 //! `measure_ungated` functions of [`archive`] run simulations and start threads.
 
 pub mod archive;
+pub mod brief;
 pub mod cli;
 pub mod genome;
 pub mod judge;
 pub mod measure;
+pub mod proposal;
 pub mod store;
 
 #[cfg(test)]

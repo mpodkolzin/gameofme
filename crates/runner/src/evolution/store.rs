@@ -13,7 +13,9 @@
 //! and checks everything in them that can be known without repeating their simulations: that the
 //! candidates are the ones this build proposes, that each verdict follows from the recorded
 //! figures and each outcome from the archive, and that the file is written exactly as this build
-//! writes it. The figures themselves are taken as recorded. Anything unexpected is an error; a
+//! writes it. The figures themselves are taken as recorded. In an external run nobody can say what
+//! would be proposed after generation 1, so there the candidates must be the ones that the
+//! recorded texts of the proposals give. Anything unexpected is an error; a
 //! damaged run is never repaired or started over.
 //!
 //! Neither kind of file holds a time, a number of jobs or the number of generations asked for,
@@ -44,8 +46,9 @@ use super::archive::{
     rejudge,
 };
 use super::genome::{founder, mutate};
-use super::judge;
+use super::judge::{self, COMPARED_GENERATIONS};
 use super::measure::{Cell, Judged, MEASURE_VERSION, SeedFigures, Window};
+use super::proposal::Proposal;
 
 /// The version of the manifest and the generation files.
 pub const STORE_FORMAT: u32 = 1;
@@ -201,7 +204,12 @@ struct GenerationFile {
     /// The hash of the manifest, so that a file of another run, or an edited manifest, is seen.
     run: String,
     generation: u32,
-    /// In index order.
+    /// Every place of a generation that came from outside, in index order. Left out in all other
+    /// generations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proposals: Option<Vec<Proposal>>,
+    /// In index order. After `proposals` only those with a rule set, so there can be fewer than
+    /// the population, or none.
     candidates: Vec<Record>,
 }
 
@@ -249,10 +257,16 @@ pub struct History {
     pub generations: u32,
     /// The archive after the last of them.
     pub archive: Archive,
-    /// The candidates of the last of them, in index order; empty when there is none.
+    /// The candidates of the last of them, in index order; empty when there is none. If it came
+    /// from outside, a place without a usable rule set has no candidate; see `proposals`.
     pub last: Vec<Scored>,
+    /// Every place of the last of them, if it came from outside; otherwise empty.
+    pub proposals: Vec<Proposal>,
     /// The simulations recorded in all of them.
     pub simulations: Simulations,
+    /// The places of all of them that were used up without a usable rule set, those without a file
+    /// included. Always 0 for a run that makes its own candidates.
+    pub unusable: u64,
     /// The hash of each generation file.
     pub files: Vec<String>,
 }
@@ -271,7 +285,8 @@ impl History {
     /// Reads a run to look at it. Nothing is written, and the run may be in progress.
     ///
     /// The checks are those of [`Store::open`], except the two that ask whether this build would
-    /// continue the run alike: the fingerprint, and whether it proposes the same candidates.
+    /// continue the run alike: the fingerprint, and whether it proposes the same candidates, or
+    /// reads the same ones from the proposals of an external run.
     ///
     /// # Errors
     ///
@@ -289,7 +304,9 @@ impl History {
             generations: 0,
             archive: Archive::new(),
             last: Vec::new(),
+            proposals: Vec::new(),
             simulations: Simulations::default(),
+            unusable: 0,
             files: Vec::new(),
         }
     }
@@ -333,22 +350,67 @@ impl History {
             ref protocol,
             ..
         } = self.manifest;
-        if file.candidates.len() != population {
+        let from_outside = strategy == Strategy::External && generation > 1;
+        if from_outside && generation > COMPARED_GENERATIONS {
             return Err(format!(
-                "it holds {} candidates; the population is {population}",
-                file.candidates.len()
+                "an external run has at most {COMPARED_GENERATIONS} generations"
             ));
         }
-        let proposed = if check_proposals {
+        if from_outside != file.proposals.is_some() {
+            return Err(if from_outside {
+                "it has no proposals, and this generation came from outside".to_owned()
+            } else {
+                "it has proposals, and this generation did not come from outside".to_owned()
+            });
+        }
+        let proposals = file.proposals.clone().unwrap_or_default();
+        let places = if from_outside {
+            proposals.len()
+        } else {
+            file.candidates.len()
+        };
+        if places != population {
+            return Err(format!(
+                "it holds {places} candidates; the population is {population}"
+            ));
+        }
+        for (index, proposal) in proposals.iter().enumerate() {
+            if proposal.index != index {
+                return Err(format!("proposal {index}: its index is {}", proposal.index));
+            }
+            if check_proposals && !proposal.is_as_made() {
+                return Err(format!(
+                    "proposal {index}: its record does not follow from its text"
+                ));
+            }
+        }
+        // The places that have a candidate.
+        let indices: Vec<usize> = if from_outside {
+            let usable = proposals.iter().filter(|one| one.unusable.is_none());
+            usable.map(|one| one.index).collect()
+        } else {
+            (0..population).collect()
+        };
+        if file.candidates.len() != indices.len() {
+            return Err(format!(
+                "it holds {} candidates for {} usable proposals",
+                file.candidates.len(),
+                indices.len()
+            ));
+        }
+        let proposed: Option<Vec<Candidate>> = if !check_proposals {
+            None
+        } else if from_outside {
+            let made = proposals.iter().filter_map(|one| one.candidate(generation));
+            Some(made.collect())
+        } else {
             let proposed = propose(&self.archive, strategy, seed, generation, population);
             Some(proposed.map_err(|error| error.to_string())?)
-        } else {
-            None
         };
 
         let mut archive = self.archive.clone();
         let mut last = Vec::with_capacity(population);
-        for (index, record) in file.candidates.iter().enumerate() {
+        for (at, (&index, record)) in indices.iter().zip(&file.candidates).enumerate() {
             let wrong = |what: &str| format!("candidate {index}: {what}");
             if record.index != index {
                 return Err(wrong(&format!("its index is {}", record.index)));
@@ -363,7 +425,7 @@ impl History {
                 rules,
             };
             if let Some(proposed) = &proposed
-                && (candidate != proposed[index] || candidate.rule_text() != record.rules)
+                && (candidate != proposed[at] || candidate.rule_text() != record.rules)
             {
                 return Err(wrong(
                     "it is not the one this run proposes at this place; the file, or one before \
@@ -412,6 +474,8 @@ impl History {
         self.generations = generation;
         self.archive = archive;
         self.last = last;
+        self.unusable += (places - indices.len()) as u64;
+        self.proposals = proposals;
         for figures in file.candidates.iter().flat_map(|record| &record.figures) {
             self.simulations.standard += 1;
             self.simulations.late += u64::from(figures.late.is_some());
@@ -530,6 +594,18 @@ impl Store {
         Ok(())
     }
 
+    /// The number of the next generation, if the run may have one.
+    fn next_generation(&self) -> Result<u32, StoreError> {
+        self.check_open()?;
+        let generation = self.history.generations + 1;
+        if generation > MAX_GENERATIONS {
+            return Err(StoreError::Settings(format!(
+                "the run has {MAX_GENERATIONS} generations, the most allowed"
+            )));
+        }
+        Ok(generation)
+    }
+
     /// Fails when the run has been judged.
     fn check_open(&self) -> Result<(), StoreError> {
         for name in JUDGEMENTS {
@@ -554,28 +630,98 @@ impl Store {
     ///
     /// The run on disk is as before after any error. [`StoreError::Judged`] when the run has been
     /// judged, before or meanwhile; [`StoreError::Propose`] for a later generation of an external
-    /// run; [`StoreError::Evaluate`] when the runner refuses a simulation or every candidate
-    /// panics;
+    /// run, which [`step`](Self::step) makes; [`StoreError::Evaluate`] when the runner refuses a
+    /// simulation or every candidate panics;
     /// [`StoreError::Exists`] when another process stored this generation first;
     /// [`StoreError::Io`]; [`StoreError::Settings`] past [`MAX_GENERATIONS`].
     pub fn advance(&mut self, jobs: usize, watch: &Watch) -> Result<Vec<Panic>, StoreError> {
-        self.check_open()?;
-        let generation = self.history.generations + 1;
-        if generation > MAX_GENERATIONS {
-            return Err(StoreError::Settings(format!(
-                "the run has {MAX_GENERATIONS} generations, the most allowed"
-            )));
-        }
+        let generation = self.next_generation()?;
         let manifest = &self.history.manifest;
-        let before = &self.history.archive;
         let candidates = propose(
-            before,
+            &self.history.archive,
             manifest.strategy,
             manifest.seed,
             generation,
             manifest.population,
         )
         .map_err(|error| StoreError::Propose(error.to_string()))?;
+        self.make(generation, None, candidates, jobs, watch)
+    }
+
+    /// Whether [`step`](Self::step) may make the next generation, and its number.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Propose`] when the run is not external, has no generation 1 yet, or has used
+    /// its budget of [`COMPARED_GENERATIONS`]; [`StoreError::Judged`]; [`StoreError::Io`].
+    pub fn check_step(&self) -> Result<u32, StoreError> {
+        let refused = |reason: String| Err(StoreError::Propose(reason));
+        let strategy = self.history.manifest.strategy;
+        if strategy != Strategy::External {
+            return refused(format!(
+                "this is a run of strategy {}, which makes its own candidates; proposals are for \
+                 external runs only",
+                strategy.name()
+            ));
+        }
+        let generation = self.next_generation()?;
+        if generation == 1 {
+            return refused(
+                "the run has no generation 1 yet, which is not made from proposals; make it with \
+                 resume --generations 1"
+                    .to_owned(),
+            );
+        }
+        if generation > COMPARED_GENERATIONS {
+            return refused(format!(
+                "the run has its {COMPARED_GENERATIONS} generations, which is the whole budget of \
+                 an external run"
+            ));
+        }
+        Ok(generation)
+    }
+
+    /// Makes the next generation of an external run from `proposals`, one for each place, and
+    /// stores it, as [`advance`](Self::advance) does for the other strategies. Those without a
+    /// usable rule set are recorded and not simulated.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`check_step`](Self::check_step); [`StoreError::Propose`] when there are more or
+    /// fewer proposals than places; and those of [`advance`](Self::advance). Nothing is stored
+    /// then, so the generation is not used up.
+    pub fn step(
+        &mut self,
+        proposals: Vec<Proposal>,
+        jobs: usize,
+        watch: &Watch,
+    ) -> Result<Vec<Panic>, StoreError> {
+        let generation = self.check_step()?;
+        let population = self.history.manifest.population;
+        if proposals.len() != population {
+            return Err(StoreError::Propose(format!(
+                "there are {} proposals for {population} places",
+                proposals.len()
+            )));
+        }
+        let candidates = proposals
+            .iter()
+            .filter_map(|proposal| proposal.candidate(generation))
+            .collect();
+        self.make(generation, Some(proposals), candidates, jobs, watch)
+    }
+
+    /// Evaluates and stores a generation.
+    fn make(
+        &mut self,
+        generation: u32,
+        proposals: Option<Vec<Proposal>>,
+        candidates: Vec<Candidate>,
+        jobs: usize,
+        watch: &Watch,
+    ) -> Result<Vec<Panic>, StoreError> {
+        let manifest = &self.history.manifest;
+        let before = &self.history.archive;
         let (evaluated, panics) =
             evaluate_watched(candidates, before, &manifest.protocol, jobs, watch)
                 .map_err(StoreError::Evaluate)?;
@@ -590,6 +736,7 @@ impl Store {
         let text = render(&GenerationFile {
             run: self.history.run.clone(),
             generation,
+            proposals,
             candidates: scored.iter().map(Record::of).collect(),
         });
 
@@ -687,7 +834,7 @@ pub enum StoreError {
         /// What reading it back found.
         reason: String,
     },
-    /// There are no candidates for the next generation.
+    /// There are no candidates for the next generation, or they are refused as a whole.
     Propose(String),
     /// A simulation failed.
     Evaluate(EvaluateError),
@@ -1365,6 +1512,7 @@ pub(super) mod testing {
         let file = GenerationFile {
             run: store.run_id().to_owned(),
             generation: 1,
+            proposals: None,
             candidates,
         };
         publish(
@@ -1894,6 +2042,165 @@ mod tests {
         assert!(Store::open(&dir).is_ok());
     }
 
+    /// A new external run with generation 1, and three proposals for its seven places: one that
+    /// passes every gate, one out of range, and one that is no rule file.
+    fn external_run(dir: &Path) -> (Store, Vec<Proposal>) {
+        let manifest = Manifest::new(2, Strategy::External, POPULATION, small()).unwrap();
+        let mut store = Store::create(dir, manifest).unwrap();
+        store.advance(4, &unwatched).unwrap();
+        let founders = propose(&Archive::new(), Strategy::Random, 1, 1, POPULATION).unwrap();
+        let good = founders[6].rule_text();
+        let fast = good.replace("max_speed = 200.0", "max_speed = 300.0");
+        let mut proposals: Vec<Proposal> = [("a.toml", good), ("b.toml", fast)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, text))| Proposal::from_text(index, name, text))
+            .collect();
+        proposals.push(Proposal::from_text(2, "c.toml", "nothing".to_owned()));
+        proposals.extend((3..POPULATION).map(Proposal::missing));
+        (store, proposals)
+    }
+
+    #[test]
+    fn external_generations_replay_to_the_same_archive_and_bytes() {
+        let temp = TempDir::new();
+        let made = [1, 4].map(|jobs| {
+            let dir = temp.0.join(jobs.to_string());
+            let (mut store, proposals) = external_run(&dir);
+            for generation in 2..=COMPARED_GENERATIONS {
+                store.step(proposals.clone(), jobs, &unwatched).unwrap();
+                let history = store.history();
+                assert_eq!(history.generations, generation);
+                assert_eq!((history.last.len(), &history.proposals), (1, &proposals));
+                // Two files and four missing ones in each round; generation 1 has none.
+                assert_eq!(history.unusable, 6 * u64::from(generation - 1));
+                // Its own elite stops it in every round but the first.
+                let entered = matches!(
+                    history.last[0].outcome,
+                    Outcome::Filled { .. } | Outcome::Improved { .. }
+                );
+                assert_eq!(entered, generation == 2);
+            }
+            assert_eq!(store.history(), Store::open(&dir).unwrap().history());
+            assert_eq!(store.history(), &History::read(&dir).unwrap());
+
+            // That was the budget.
+            let before = contents(&dir);
+            let refused = store.step(proposals, jobs, &|_, _, _| panic!("nothing may run"));
+            assert!(refused.unwrap_err().to_string().contains("whole budget"));
+            assert_eq!(contents(&dir), before);
+            before
+        });
+        assert_eq!(made[0], made[1]);
+
+        // Nor is one accepted that got there in another way.
+        let dir = temp.0.join("1");
+        let text = fs::read_to_string(generation_path(&dir, 10)).unwrap();
+        let more = text.replacen("\"generation\": 10", "\"generation\": 11", 1);
+        fs::write(generation_path(&dir, 11), more).unwrap();
+        assert!(refusal(&dir, 11, true).contains("at most 10 generations"));
+    }
+
+    #[test]
+    fn a_tampered_external_generation_is_refused() {
+        let temp = TempDir::new();
+        let dir = temp.0.join("run");
+        let (mut store, proposals) = external_run(&dir);
+        store.step(proposals, 4, &unwatched).unwrap();
+        let whole = fs::read(generation_path(&dir, 2)).unwrap();
+
+        fn first(file: &mut GenerationFile) -> &mut Proposal {
+            &mut file.proposals.as_mut().unwrap()[0]
+        }
+        fn swap(text: &mut String) {
+            let changed = text.replace("force_strength = 100.0", "force_strength = 101.0");
+            assert_ne!(changed, *text);
+            *text = changed;
+        }
+        type Change = fn(&mut GenerationFile);
+        let changes: [(&str, bool, Change); 13] = [
+            ("not the one this run proposes", false, |f| {
+                swap(&mut f.candidates[0].rules)
+            }),
+            ("not the one this run proposes", false, |f| {
+                swap(first(f).text.as_mut().unwrap())
+            }),
+            ("not the one this run proposes", false, |f| {
+                f.candidates[0].operator = Operator::Founder
+            }),
+            ("does not follow from its text", false, |f| {
+                first(f).expectation = Some("I knew it.".to_owned())
+            }),
+            ("does not follow from its text", false, |f| {
+                first(f).file = Some("\u{1b}[2J.toml".to_owned())
+            }),
+            ("does not follow from its text", false, |f| {
+                f.proposals.as_mut().unwrap()[4].unusable = Some("lost".to_owned())
+            }),
+            // Out of range, and passed off as usable.
+            ("does not follow from its text", true, |f| {
+                f.proposals.as_mut().unwrap()[1].unusable = None
+            }),
+            ("does not follow from its text", true, |f| {
+                first(f).unusable = Some("unwanted".to_owned())
+            }),
+            ("its index is 1", true, |f| f.candidates[0].index = 1),
+            ("recorded verdict", true, |f| {
+                f.candidates[0].figures[0].standard.mean_speed = 1.0
+            }),
+            ("recorded outcome", true, |f| {
+                f.candidates[0].outcome = Outcome::NoGroupMotion
+            }),
+            ("it has no proposals", true, |f| f.proposals = None),
+            ("the population is 7", true, |f| {
+                f.proposals.as_mut().unwrap().pop();
+            }),
+        ];
+        for (needle, read_sees_it, change) in changes {
+            edit(&dir, 2, change);
+            let reason = refusal(&dir, 2, read_sees_it);
+            assert!(reason.contains(needle), "{needle}: {reason}");
+            fs::write(generation_path(&dir, 2), &whole).unwrap();
+        }
+        let mut spaced = whole.clone();
+        spaced.push(b'\n');
+        fs::write(generation_path(&dir, 2), spaced).unwrap();
+        assert_eq!(refusal(&dir, 2, true), NOT_AS_WRITTEN);
+        fs::write(generation_path(&dir, 2), &whole).unwrap();
+        assert!(Store::open(&dir).is_ok());
+
+        // A run that makes its own candidates has no proposals.
+        let dir = run_dir(&temp, 2);
+        edit(&dir, 2, |file| {
+            file.proposals = Some((0..POPULATION).map(Proposal::missing).collect());
+        });
+        assert!(refusal(&dir, 2, true).contains("did not come from outside"));
+    }
+
+    #[test]
+    fn a_generation_without_one_usable_proposal_is_stored() {
+        let temp = TempDir::new();
+        let dir = temp.0.join("run");
+        let (mut store, _) = external_run(&dir);
+        let archive = store.history().archive.clone();
+        let nothing: Vec<Proposal> = (0..POPULATION).map(Proposal::missing).collect();
+        let few = store.step(nothing[1..].to_vec(), 4, &unwatched);
+        assert!(matches!(few, Err(StoreError::Propose(_))), "{few:?}");
+        store.step(nothing, 4, &unwatched).unwrap();
+        assert_eq!(store.history(), Store::open(&dir).unwrap().history());
+        assert_eq!(store.history().generations, 2);
+        assert_eq!(store.history().archive, archive);
+    }
+
+    #[test]
+    fn a_step_needs_generation_1() {
+        let temp = TempDir::new();
+        let manifest = Manifest::new(2, Strategy::External, POPULATION, small()).unwrap();
+        let store = Store::create(&temp.0.join("run"), manifest).unwrap();
+        let refused = store.check_step().unwrap_err().to_string();
+        assert!(refused.contains("resume --generations 1"), "{refused}");
+    }
+
     #[test]
     fn figures_that_are_no_numbers_are_stored_and_read_back() {
         let manifest = Manifest::new(1, Strategy::Evolve, 1, small()).unwrap();
@@ -1923,6 +2230,7 @@ mod tests {
         let file = GenerationFile {
             run: history.run.clone(),
             generation: 1,
+            proposals: None,
             candidates: vec![Record::of(&Scored {
                 evaluated: Evaluated {
                     candidate,

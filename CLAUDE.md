@@ -313,6 +313,9 @@ When a new agent, hook, skill or workflow is added to the project, record it her
 - Script `scripts/evolve-night.sh`: starts or resumes an evolution run detached from the terminal,
   under `caffeinate -i` (the lid must stay open), with its own copy of the program, then runs
   `confirm`. It never runs `holdout`.
+- Skill `.claude/skills/evolution-agent-arm/`: the rules and the loop for an agent that plays the
+  agent arm of the evolution comparison with `gameofme-evolve show` and `step`; a fresh session per
+  run.
 - Permissions in `.claude/settings.json`: an allow-list for `cargo test`, `clippy`, `fmt`,
   `check`, `build`, the core benchmark and the headless runner
   (`cargo run -q --release -p gameofme-runner`), so agents run them without a prompt.

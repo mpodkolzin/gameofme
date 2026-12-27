@@ -97,6 +97,47 @@ fn a_small_run_is_resumed_and_shown_by_the_program_and_not_started_again() {
 }
 
 #[test]
+fn an_external_run_takes_a_step_from_a_directory_of_files() {
+    let name = format!("gameofme-evolve-step-{}", std::process::id());
+    let temp = TempDir(std::env::temp_dir().join(name));
+    let length = Length {
+        steps: 20,
+        burn_in: 0,
+    };
+    let protocol = Protocol {
+        world: (620.0, 348.0),
+        particles: 150,
+        standard: length,
+        late: length,
+        seeds: vec![1],
+    };
+    let manifest = Manifest::new(5, Strategy::External, 2, protocol).unwrap();
+    let run = temp.0.join("run");
+    Store::create(&run, manifest).unwrap();
+    let proposals = temp.0.join("proposals");
+    std::fs::create_dir(&proposals).unwrap();
+    std::fs::write(proposals.join("a.toml"), "format = 1").unwrap();
+    let (dir, from) = (run.to_str().unwrap(), proposals.to_str().unwrap());
+    let step = ["step", dir, "--proposals", from];
+
+    let early = evolve(&step);
+    assert_eq!(early.status.code(), Some(1));
+    assert!(text(&early.stderr).contains("no generation 1 yet"));
+    let first = evolve(&["resume", dir, "--generations=1"]);
+    assert_eq!(first.status.code(), Some(0));
+    let made = evolve(&step);
+    let progress = text(&made.stderr);
+    assert_eq!(made.status.code(), Some(0), "{progress}");
+    assert_eq!(text(&made.stdout), "");
+    assert!(progress.contains("8 generations are left"), "{progress}");
+
+    let shown = evolve(&["show", dir]);
+    let document: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(document["generations"], 2);
+    assert_eq!(document["last_generation"]["unusable"], 2);
+}
+
+#[test]
 fn a_bad_command_line_exits_with_2_and_help_with_0() {
     let bad = evolve(&["resume"]);
     assert_eq!(bad.status.code(), Some(2));

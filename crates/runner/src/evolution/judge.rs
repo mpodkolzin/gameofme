@@ -796,6 +796,10 @@ pub struct RunScore {
     pub archive_cells: Vec<Cell>,
     /// What the search cost.
     pub compute: Compute,
+    /// The places of its generations that were used up without a usable rule set, those without a
+    /// file included; 0 for a run that makes its own candidates. For information: neither the
+    /// score nor a verdict depends on it.
+    pub unusable: u64,
     /// Every final elite, in the order of the archive's cells.
     pub elites: Vec<ScoredElite>,
 }
@@ -858,6 +862,7 @@ pub fn score_run(entrant: Entrant, figures: Vec<Vec<SeedFigures>>) -> RunScore {
             steps: simulations.standard * protocol.standard.steps
                 + simulations.late * protocol.late.steps,
         },
+        unusable: history.unusable,
         elites,
     }
 }
@@ -1126,10 +1131,12 @@ mod tests {
             generations: 4,
             archive: archive(elites),
             last: Vec::new(),
+            proposals: Vec::new(),
             simulations: Simulations {
                 standard: 10,
                 late: 3,
             },
+            unusable: 0,
         }
     }
 

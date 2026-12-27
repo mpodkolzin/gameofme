@@ -95,6 +95,9 @@ pub enum Operator {
     Mutation,
     /// [`recombine`], from two parents.
     Recombination,
+    /// Written by someone outside this program; see [`proposal`](super::proposal). What they
+    /// made it from is not known, so no parents are recorded.
+    External,
 }
 
 /// A rule set to be evaluated, and where it came from.

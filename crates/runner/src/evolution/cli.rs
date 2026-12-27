@@ -1,4 +1,4 @@
-//! The `gameofme-evolve` command line: `start`, `resume` and `show` around
+//! The `gameofme-evolve` command line: `start`, `resume`, `step` and `show` around
 //! [`store`](super::store), and `confirm`, `holdout` and `compare` around
 //! [`judge`](super::judge).
 //!
@@ -31,21 +31,24 @@ use super::archive::{
     CandidateId, EvaluateError, Operator, Outcome, Panic, Protocol, Strategy, Verdict,
     measure_ungated_watched,
 };
+use super::brief;
 use super::judge::{
-    AttemptResult, COMPARISON_SEEDS, CONFIRM_SEEDS, CellConfirmation, ComparisonFile, ConfirmFile,
-    Contest, ContestResult, Entrant, Entry, HOLDOUT_SEEDS, HoldoutFile, HoldoutMarker, HoldoutPlan,
-    TARGET_HASHES, TARGETS, WINS_NEEDED, check_comparable, protocol_on, score_run,
+    AttemptResult, COMPARED_GENERATIONS, COMPARISON_SEEDS, CONFIRM_SEEDS, CellConfirmation,
+    ComparisonFile, ConfirmFile, Contest, ContestResult, Entrant, Entry, HOLDOUT_SEEDS,
+    HoldoutFile, HoldoutMarker, HoldoutPlan, TARGET_HASHES, TARGETS, WINS_NEEDED, check_comparable,
+    protocol_on, score_run,
 };
 use super::measure::{Cell, Gate, Run, SeedFigures};
+use super::proposal::{self, MAX_EXPECTATION, one_line};
 use super::store::{
     CONFIRMATION, HOLDOUT, HOLDOUT_PLAN, History, MAX_GENERATIONS, MAX_POPULATION, Manifest,
     Scored, Store, StoreError, hash_of, is_unfinished_start, publish, render, sync_dir,
 };
 use crate::cli::{EXIT_FAILURE, EXIT_USAGE, parse_count, parse_whole};
-use crate::default_jobs;
+use crate::{RunError, Setting, default_jobs};
 
 /// The number of cells an archive can fill.
-const CELLS: usize = 16;
+pub(super) const CELLS: usize = 16;
 
 /// The exit code of a search that `--max-hours` stopped before it had all its generations.
 pub const EXIT_STOPPED: u8 = 3;
@@ -54,6 +57,7 @@ pub const EXIT_STOPPED: u8 = 3;
 pub const USAGE: &str = "\
 gameofme-evolve start DIR --seed N --generations G --population P [options]
 gameofme-evolve resume DIR --generations G [--jobs N] [--max-hours H]
+gameofme-evolve step DIR --proposals PDIR [--jobs N]
 gameofme-evolve show DIR
 gameofme-evolve confirm DIR [--jobs N]
 gameofme-evolve holdout DIR --run ID [--below-bar] [--jobs N]
@@ -66,7 +70,16 @@ manifest and one file per generation.
   resume    goes on with the run in DIR until it has G generations, which may be more than it
             was started for; the number asked for is not recorded, so it must be given. A run
             that confirm or holdout has judged gets no more generations
-  show      prints the run's id, the archive and the outcomes of the last generation as JSON
+  step      external runs only: makes the next generation from the rule files in PDIR, which it
+            only reads. Each file takes one of the P places of the generation, in the order of
+            the bytes of the names; names that start with a dot are ignored. A file that is no
+            rule set evolution could have made, and a place without a file, are recorded with the
+            reason and use up their place. More than P files, or a PDIR without one regular file
+            named *.toml, are refused before anything runs. The description in a file is kept as what its author expects, up to
+            500 characters. A file must be a regular one, named *.toml, of at most 16384 bytes.
+            An external run has at most 10 generations, the first included
+  show      prints the run's id, the archive and the outcomes of the last generation as JSON; for
+            an external run in words, and without the seeds
 
   confirm   runs the best rule set of each cell on 16 new seeds, 5001 to 5016. One that fails a
             gate or leaves its cell gives way to the one it had replaced, up to three in all.
@@ -93,7 +106,9 @@ manifest and one file per generation.
   --population P    candidates per generation, at most 10000
   --strategy S      evolve: children of the archive's rule sets, and some random ones
                     random: random rule sets only, as a control
-                    external: only generation 1, which is random, is made here   [evolve]
+                    external: generation 1, which is random, is made here, and the others by
+                    step, from rule files that somebody else writes              [evolve]
+  --proposals PDIR  a directory of rule files, not inside a run
   --run ID          the id of the run to test, from show or confirm
   --below-bar       run holdout although fewer than 3 cells can be won, so that it is certain to
                     miss its bar and spends the seeds for good. That is for the user to decide,
@@ -195,6 +210,11 @@ enum Command {
     Resume {
         dir: PathBuf,
         limits: Limits,
+    },
+    Step {
+        dir: PathBuf,
+        proposals: PathBuf,
+        jobs: usize,
     },
     Show {
         dir: PathBuf,
@@ -319,11 +339,19 @@ fn execute_with(
             let is_external = store.history().manifest.strategy == Strategy::External;
             if is_external && done > 0 && limits.generations > done {
                 return Err(CliError::failure(format!(
-                    "this is an external run with {done} finished: {EXTERNAL}"
+                    "this is an external run with {done} generations done: {EXTERNAL}"
                 )));
             }
             let code = go_on(&mut store, limits, &clock, &|_, _| {}, progress)?;
             return Ok(Finished::silent(code));
+        }
+        Command::Step {
+            dir,
+            proposals,
+            jobs,
+        } => {
+            let progress = Progress::new(progress);
+            step(&dir, &proposals, jobs, &|_, _| {}, &progress)?;
         }
         Command::Confirm { dir, jobs } => {
             confirm(&dir, settings, jobs, &Progress::new(progress))?;
@@ -345,7 +373,7 @@ fn execute_with(
 }
 
 const EXTERNAL: &str = "after generation 1 its candidates come from outside, one generation at a \
-                        time, with `gameofme-evolve step`, which this build does not have yet";
+                        time, with `gameofme-evolve step`";
 
 /// Makes generations until a limit is reached, and returns the exit code that tells which.
 /// `before` is called before each simulation, on its thread; it is there for tests, and does
@@ -413,7 +441,7 @@ fn go_on(
             clock.elapsed().as_secs_f64(),
         ));
     }
-    if external && generations > 1 {
+    if external && generations > store.history().generations {
         say(format!("stopped after generation 1: {EXTERNAL}"));
     } else {
         say(format!(
@@ -429,6 +457,133 @@ fn panic_warning(panic: &Panic, generation: u32) -> String {
         "WARNING: {panic}\nWARNING: this is a bug in the simulation. The candidate is rejected and \
          the search goes on; its rule set is in generations/{generation:04}.json"
     )
+}
+
+/// Why simulations failed, on one line and without a seed or a rule set.
+fn without_seeds(error: &EvaluateError) -> String {
+    let refusal = |source: &RunError| match source {
+        RunError::InvalidSetting {
+            setting: Setting::Seeds,
+            ..
+        } => "its starts are not accepted".to_owned(),
+        RunError::InvalidSetting { message, .. } => message.clone(),
+        RunError::Build { source, .. } => source.to_string(),
+    };
+    let reason = match error {
+        EvaluateError::Settings(source) => {
+            format!("the settings were refused: {}", refusal(source))
+        }
+        EvaluateError::Run { at, source } => {
+            format!(
+                "the simulation of {} was refused: {}",
+                at.subject,
+                refusal(source)
+            )
+        }
+        EvaluateError::Panicked(panic) => {
+            format!(
+                "the simulation of {} panicked: {}",
+                panic.at.subject, panic.message
+            )
+        }
+        EvaluateError::AllPanicked { candidates, first } => format!(
+            "every candidate panicked, {candidates} in all; the first was {}: {}",
+            first.at.subject, first.message
+        ),
+    };
+    one_line(&reason, MAX_EXPECTATION)
+}
+
+/// The error of [`step`]. Other commands name the seed of a failed simulation; the one who
+/// proposes must not learn it.
+fn step_failure(what: &str, error: StoreError) -> CliError {
+    let StoreError::Evaluate(error) = error else {
+        return error.into();
+    };
+    CliError::failure(format!(
+        "{what}: {}. This is a fault in the program, not in a proposal; nothing was stored",
+        without_seeds(&error)
+    ))
+}
+
+/// Makes one generation of an external run from the files in `proposals`. Unlike the other
+/// commands it names no seed: its output is for the one who proposes. `before` is as for
+/// [`go_on`].
+fn step(
+    dir: &Path,
+    proposals: &Path,
+    jobs: usize,
+    before: &(dyn Fn(Run, u64) + Sync),
+    progress: &Progress,
+) -> Result<(), CliError> {
+    let mut store = Store::open(dir)
+        .map_err(|error| step_failure("the program's check of itself failed", error))?;
+    let generation = store.check_step()?;
+    let place = |path: &Path| {
+        fs::canonicalize(path).map_err(|error| StoreError::io("resolve", path, &error))
+    };
+    let (run, from) = (place(dir)?, place(proposals)?);
+    // A mistake that would use up a generation on the files of a run.
+    if from.starts_with(&run) || run.starts_with(&from) {
+        return Err(CliError::failure(format!(
+            "{} and the run in {} are one inside the other; proposals belong in a directory of \
+             their own. Nothing was scored",
+            proposals.display(),
+            dir.display()
+        )));
+    }
+    let read = proposal::read_dir(proposals, store.history().manifest.population)?;
+    let usable = read.iter().filter(|one| one.unusable.is_none()).count();
+    progress.say(&format!(
+        "generation {generation} of {COMPARED_GENERATIONS}: {usable} of {} places have a usable \
+         rule set, {jobs} jobs",
+        read.len()
+    ));
+    for one in &read {
+        let name = one.file.as_deref().unwrap_or("no file");
+        if let Some(reason) = &one.unusable {
+            progress.say(&format!(
+                "place {} ({name}) is used up without a simulation: {reason}",
+                one.index
+            ));
+        } else if one.expectation.as_deref() == Some("") {
+            progress.say(&format!(
+                "note: place {} ({name}) has no description, so no expectation is recorded",
+                one.index
+            ));
+        }
+    }
+    let watch = Stopwatch::default();
+    let started = Instant::now();
+    let panics = store
+        .step(read, jobs, &|run, seed, simulate| {
+            before(run, seed);
+            watch.time(run, seed, simulate);
+        })
+        .map_err(|error| step_failure(&format!("generation {generation} was not made"), error))?;
+    for panic in &panics {
+        progress.say(&format!(
+            "WARNING: the simulation of {} panicked: {}. This is a bug in the program; the \
+             candidate is rejected",
+            panic.at.subject,
+            one_line(&panic.message, MAX_EXPECTATION)
+        ));
+    }
+    let first_seed = store.history().manifest.protocol.seeds[0];
+    let work = watch.work(started.elapsed().as_secs_f64(), jobs, first_seed);
+    progress.say(&progress_line(
+        store.history(),
+        COMPARED_GENERATIONS,
+        &work,
+        progress.clock.elapsed().as_secs_f64(),
+    ));
+    let left = COMPARED_GENERATIONS - generation;
+    progress.say(&if left == 0 {
+        "done: the budget of this run is used up".to_owned()
+    } else {
+        format!("stored; {left} generations are left")
+    });
+    Ok(())
 }
 
 /// Progress lines from any thread.
@@ -1003,14 +1158,15 @@ fn compare(
     for run in &file.runs {
         progress.say(&format!(
             "{} ({}, seed {}): score {:.3}, {} cells filled here, {} in its archive; {} \
-             simulated steps, seconds not recorded",
+             simulated steps, seconds not recorded; {} places used up without a usable rule set",
             run.name,
             run.strategy.name(),
             run.seed,
             run.score,
             run.cells.len(),
             run.archive_cells.len(),
-            run.compute.steps
+            run.compute.steps,
+            run.unusable
         ));
     }
     for verdict in &file.verdicts {
@@ -1141,7 +1297,7 @@ fn progress_line(history: &History, last: u32, work: &Work, elapsed: f64) -> Str
     )
 }
 
-fn sum_of_qualities(history: &History) -> f64 {
+pub(super) fn sum_of_qualities(history: &History) -> f64 {
     // `Sum` of nothing is -0.
     history
         .archive
@@ -1151,7 +1307,7 @@ fn sum_of_qualities(history: &History) -> f64 {
 
 /// The candidates of a generation by outcome.
 #[derive(Debug, Default, PartialEq, Serialize)]
-struct Counts {
+pub(super) struct Counts {
     filled: usize,
     improved: usize,
     not_better: usize,
@@ -1163,7 +1319,7 @@ struct Counts {
 }
 
 impl Counts {
-    fn of(scored: &[Scored]) -> Counts {
+    pub(super) fn of(scored: &[Scored]) -> Counts {
         let mut counts = Counts::default();
         for one in scored {
             match one.outcome {
@@ -1249,6 +1405,9 @@ struct ShownCandidate<'a> {
 }
 
 fn show(history: &History) -> String {
+    if history.manifest.strategy == Strategy::External {
+        return brief::show(history);
+    }
     let shown = Shown {
         kind: "gameofme-evolution-archive",
         run_id: &history.run,
@@ -1296,12 +1455,15 @@ fn show(history: &History) -> String {
     text
 }
 
-const COMMANDS: [&str; 6] = ["start", "resume", "show", "confirm", "holdout", "compare"];
+const COMMANDS: [&str; 7] = [
+    "start", "resume", "step", "show", "confirm", "holdout", "compare",
+];
 /// [`COMMANDS`] in a sentence.
-const COMMAND_LIST: &str = "start, resume, show, confirm, holdout or compare";
+const COMMAND_LIST: &str = "start, resume, step, show, confirm, holdout or compare";
 
 /// Every flag that takes a value, with the commands that know it.
-const FLAGS: [(&str, &[&str]); 7] = [
+const FLAGS: [(&str, &[&str]); 8] = [
+    ("--proposals", &["step"]),
     ("--run", &["holdout"]),
     ("--seed", &["start"]),
     ("--population", &["start"]),
@@ -1309,7 +1471,7 @@ const FLAGS: [(&str, &[&str]); 7] = [
     ("--generations", &["start", "resume"]),
     (
         "--jobs",
-        &["start", "resume", "confirm", "holdout", "compare"],
+        &["start", "resume", "step", "confirm", "holdout", "compare"],
     ),
     ("--max-hours", &["start", "resume"]),
 ];
@@ -1450,6 +1612,14 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
             dir,
             limits: limits()?,
         },
+        "step" => Command::Step {
+            dir,
+            proposals: match required("--proposals")? {
+                "" => return Err("--proposals is an empty name".to_owned()),
+                name => PathBuf::from(name),
+            },
+            jobs: jobs()?,
+        },
         "confirm" => Command::Confirm { dir, jobs: jobs()? },
         "holdout" => Command::Holdout {
             dir,
@@ -1490,7 +1660,7 @@ mod tests {
         POPULATION, TempDir, contents, copy_of_finished, figures_in, finished, made_up_run, small,
     };
     use super::*;
-    use crate::evolution::archive::{Archive, measure_ungated, propose};
+    use crate::evolution::archive::{Archive, FailedRun, Subject, measure_ungated, propose};
     use crate::evolution::measure::judge;
     use serde_json::{Value, json};
     use std::io::{BufRead, BufReader};
@@ -2497,6 +2667,277 @@ mod tests {
         assert_eq!(contents(&dir), before);
     }
 
+    /// A rule file with this description around a founder of run seed 1. The one at index 6
+    /// passes every gate of the small protocol.
+    fn proposal_text(founder: usize, description: &str) -> String {
+        let founders = propose(&Archive::new(), Strategy::Random, 1, 1, POPULATION).unwrap();
+        gameofme_rules::to_toml(&gameofme_rules::RuleFile {
+            name: "mine".to_owned(),
+            description: description.to_owned(),
+            rules: founders[founder].rules.clone(),
+        })
+    }
+
+    /// Starts an external run in `root/name` and writes one good, one invalid, one out-of-range and
+    /// one hostile proposal, which leaves three places without a file.
+    fn external_run(root: &Path, name: &str) -> (PathBuf, PathBuf) {
+        let dir = root.join(name);
+        let start = "start DIR --seed 2 --generations 1 --population 7 --strategy external";
+        run(&dir, start).0.unwrap();
+        let proposals = root.join(format!("{name}-proposals"));
+        fs::create_dir(&proposals).unwrap();
+        let good = proposal_text(6, "Small groups\nchase each other.");
+        let fast = good.replace("max_speed = 200.0", "max_speed = 900.0");
+        assert_ne!(fast, good);
+        for (name, text) in [
+            ("b.toml", good.as_str()),
+            ("a.toml", "format = 1\nmatrix = 3"),
+            ("c.toml", &fast),
+            ("d.toml", "name = \"\u{1b}[31m\""),
+            (".hidden.toml", "nothing"),
+        ] {
+            fs::write(proposals.join(name), text).unwrap();
+        }
+        (dir, proposals)
+    }
+
+    fn step(dir: &Path, proposals: &Path, jobs: &str) -> (Result<String, CliError>, String) {
+        let mut args = vec![OsString::from("step"), dir.into(), "--proposals".into()];
+        args.extend([proposals.into(), jobs.into()]);
+        run_with(&args, &tiny(dir.parent().unwrap()))
+    }
+
+    #[test]
+    fn a_step_scores_what_is_usable_records_the_rest_and_shows_it_in_words() {
+        let temp = TempDir::new();
+        let (dir, proposals) = external_run(&temp.0, "run");
+        let given = contents(&proposals);
+        let (result, progress) = step(&dir, &proposals, "--jobs=1");
+        assert_eq!(result, Ok(String::new()));
+        assert!(progress.starts_with("generation 2 of 10: 1 of 7 places"));
+        assert!(
+            progress.contains("place 0 (a.toml) is used up"),
+            "{progress}"
+        );
+        assert!(progress.contains("place 6 (no file) is used up"));
+        assert!(progress.ends_with("stored; 8 generations are left\n"));
+        assert!(!progress.contains("seed"), "{progress}");
+        assert_eq!(contents(&proposals), given);
+
+        // Another number of jobs gives the same bytes.
+        let (again, others) = external_run(&temp.0, "again");
+        step(&again, &others, "--jobs=5").0.unwrap();
+        assert_eq!(contents(&again), contents(&dir));
+
+        let text = run(&dir, "show DIR").0.unwrap();
+        assert!(!text.contains("seed") && !text.contains('\u{1b}'), "{text}");
+        let shown: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(shown["generations_left"], 8);
+        let last = &shown["last_generation"];
+        assert_eq!(
+            (&last["unusable"], &last["generation"]),
+            (&json!(6), &json!(2))
+        );
+        let candidates = last["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), POPULATION);
+        for (index, needle) in [
+            (0, "used up: "),
+            (1, "entered: "),
+            (2, "max_speed is 900; it must be 200"),
+            (3, "line 1 has the character U+001B"),
+            (4, "no file was proposed"),
+        ] {
+            let result = candidates[index]["result"].as_str().unwrap();
+            assert_eq!(candidates[index]["index"], index);
+            assert!(result.contains(needle), "{result}");
+        }
+        assert_eq!(candidates[1]["file"], "b.toml");
+        let expectation = "Small groups chase each other.";
+        assert_eq!(candidates[1]["expectation"], expectation);
+        // The rule set is in the archive, and the figures are there without their seeds.
+        let archive = shown["archive"].as_array().unwrap();
+        let ours = archive
+            .iter()
+            .find(|elite| elite["candidate"] == "candidate 1 of generation 2")
+            .unwrap();
+        let rules = gameofme_rules::parse(ours["rules"].as_str().unwrap()).unwrap();
+        let written = gameofme_rules::parse(&proposal_text(6, "")).unwrap();
+        assert_eq!(rules.rules, written.rules);
+        assert_eq!(ours["figures"].as_array().unwrap().len(), 2);
+
+        // A judged run is closed; confirm and the other commands take it as any other.
+        run(&dir, "confirm DIR").0.unwrap();
+        let confirmed = json(&dir.join(CONFIRMATION));
+        assert_eq!(confirmed["cells"].as_array().unwrap().len(), archive.len());
+        let before = contents(&dir);
+        let (refused, progress) = step(&dir, &proposals, "--jobs=1");
+        assert!(
+            refused
+                .unwrap_err()
+                .message
+                .contains("confirm.json is there")
+        );
+        assert_eq!(progress, "");
+        assert!(run(&dir, "resume DIR --generations 2").0.is_ok());
+        assert_eq!(contents(&dir), before);
+
+        // Against a run of the plain code with the same sizes. The two external runs are copies.
+        let ours = temp.0.join("evolve");
+        copy_of_finished(&ours, 2);
+        let compare = |a: &Path, b: &Path| {
+            run_with(&["compare".into(), a.into(), b.into()], &tiny(&temp.0)).0
+        };
+        assert!(
+            compare(&dir, &again)
+                .unwrap_err()
+                .message
+                .contains("same run")
+        );
+        let (compared, progress) = run_with(
+            &["compare".into(), (&ours).into(), (&dir).into()],
+            &tiny(&temp.0),
+        );
+        compared.unwrap();
+        let file = json(&ours.join(COMPARISON));
+        // Three bad files and three missing ones.
+        assert_eq!(file["runs"][0]["unusable"], 0);
+        assert_eq!(file["runs"][1]["unusable"], 6);
+        for needle in ["0 places used up without", "6 places used up without"] {
+            assert!(progress.contains(needle), "{progress}");
+        }
+        assert_eq!(file["runs"][1]["strategy"], "external");
+        let elites = file["runs"][1]["elites"].as_array().unwrap();
+        assert_eq!(elites.len(), archive.len());
+    }
+
+    #[test]
+    fn a_step_that_is_refused_uses_up_nothing() {
+        let temp = TempDir::new();
+        let (dir, proposals) = external_run(&temp.0, "run");
+        let evolve = temp.0.join("evolve");
+        copy_of_finished(&evolve, 1);
+        let random = temp.0.join("random");
+        let start = "start DIR --seed 1 --generations 1 --population 1 --strategy random";
+        run(&random, start).0.unwrap();
+        let empty = temp.0.join("empty");
+        fs::create_dir(&empty).unwrap();
+        fs::write(empty.join(".DS_Store"), "").unwrap();
+        let surplus = temp.0.join("surplus");
+        fs::create_dir(&surplus).unwrap();
+        for index in 0..=POPULATION {
+            fs::write(surplus.join(format!("{index}.toml")), proposal_text(6, "")).unwrap();
+        }
+        let above = temp.0.join("above");
+        fs::create_dir_all(above.join("02")).unwrap();
+        fs::write(above.join("02/00.toml"), proposal_text(6, "")).unwrap();
+        let before = contents(&temp.0);
+        let refused = |dir: &Path, proposals: &Path, needle: &str| {
+            let (result, progress) = step(dir, proposals, "--jobs=2");
+            let error = result.unwrap_err();
+            assert_eq!(error.code, EXIT_FAILURE);
+            assert!(error.message.contains(needle), "{error:?}");
+            assert_eq!(progress, "");
+            assert_eq!(contents(&temp.0), before);
+        };
+        refused(&evolve, &proposals, "a run of strategy evolve");
+        refused(&random, &proposals, "a run of strategy random");
+        refused(&dir, &surplus, "more than 7 files");
+        refused(&dir, &empty, "no regular file named *.toml");
+        // The directory above the one that was meant.
+        refused(&dir, &above, "no regular file named *.toml");
+        refused(&dir, &temp.0.join("nowhere"), "nowhere");
+        refused(&dir, &dir, "one inside the other");
+        refused(&dir, &dir.join("generations"), "one inside the other");
+        refused(&dir, &temp.0, "one inside the other");
+        assert_eq!(History::read(&dir).unwrap().generations, 1);
+
+        // With one rule file there, even an invalid one, the generation is spent.
+        fs::write(above.join("z.toml"), "nothing").unwrap();
+        step(&dir, &above, "--jobs=2").0.unwrap();
+        let history = History::read(&dir).unwrap();
+        assert_eq!((history.generations, history.unusable), (2, 7));
+    }
+
+    #[test]
+    fn a_step_that_fails_names_the_candidate_and_no_seed() {
+        let temp = TempDir::new();
+        let (dir, proposals) = external_run(&temp.0, "run");
+        let stored = contents(&dir);
+        let mut out = Vec::new();
+        let before = |_, _| std::panic::resume_unwind(Box::new("not today"));
+        let failed = super::step(&dir, &proposals, 2, &before, &Progress::new(&mut out));
+        let error = failed.unwrap_err();
+        assert_eq!(error.code, EXIT_FAILURE);
+        assert_eq!(
+            error.message,
+            "generation 2 was not made: every candidate panicked, 1 in all; the first was \
+             candidate 1 of generation 2: not today. This is a fault in the program, not in a \
+             proposal; nothing was stored"
+        );
+        assert!(!String::from_utf8(out).unwrap().contains("seed"));
+        assert_eq!(contents(&dir), stored);
+    }
+
+    #[test]
+    fn no_failed_simulation_tells_its_seed_in_a_step() {
+        let at = FailedRun {
+            subject: Subject::Candidate(CandidateId {
+                generation: 2,
+                index: 5,
+            }),
+            run: Run::Standard,
+            seed: 987,
+            rules: "the rule file".to_owned(),
+        };
+        let panic = Panic {
+            at: at.clone(),
+            message: "not\ntoday".to_owned(),
+        };
+        let build = RunError::Build {
+            seed: 987,
+            source: RuleSet::new(0, vec![], gameofme_sim::Params::default()).unwrap_err(),
+        };
+        let setting = |setting| RunError::InvalidSetting {
+            setting,
+            message: "seeds holds 987 twice".to_owned(),
+        };
+        for (error, names_it) in [
+            (EvaluateError::Settings(setting(Setting::Seeds)), false),
+            (
+                EvaluateError::Run {
+                    at: at.clone(),
+                    source: setting(Setting::Seeds),
+                },
+                true,
+            ),
+            (EvaluateError::Run { at, source: build }, true),
+            (EvaluateError::Panicked(panic.clone()), true),
+            (
+                EvaluateError::AllPanicked {
+                    candidates: 3,
+                    first: panic,
+                },
+                true,
+            ),
+        ] {
+            let error = StoreError::Evaluate(error);
+            // As the other commands say it.
+            assert!(CliError::from(error.clone()).message.contains("987"));
+            let message = step_failure("generation 2 was not made", error).message;
+            assert!(
+                !message.contains("987") && !message.contains("seed"),
+                "{message}"
+            );
+            assert!(message.contains("a fault in the program"), "{message}");
+            assert!(!message.contains('\n'), "{message}");
+            let named = message.contains("candidate 5 of generation 2");
+            assert_eq!(named, names_it, "{message}");
+        }
+        // What is no failed simulation is said as elsewhere.
+        let other = StoreError::Propose("no".to_owned());
+        assert_eq!(step_failure("x", other.clone()), other.into());
+    }
+
     #[test]
     fn show_prints_the_archive_and_the_last_outcomes_and_changes_nothing() {
         let temp = TempDir::new();
@@ -2596,6 +3037,13 @@ mod tests {
             ("resume DIR --population=2", "--population cannot change"),
             ("resume DIR --strategy random", "--strategy cannot change"),
             ("start DIR --sead 1", "unknown flag '--sead'"),
+            ("step DIR", "step needs --proposals"),
+            ("step DIR --proposals=", "--proposals is an empty name"),
+            (
+                "step DIR --generations 2",
+                "step does not take --generations",
+            ),
+            ("resume DIR --proposals x", "--proposals"),
             ("confirm", "confirm needs the directory"),
             ("holdout DIR DIR2", "unexpected argument 'DIR2'"),
             ("holdout DIR --seed 1", "holdout does not take --seed"),
@@ -2635,6 +3083,12 @@ mod tests {
         }
         assert!(USAGE.contains(&format!("at most {MAX_GENERATIONS}\n")));
         assert!(USAGE.contains(&format!("at most {MAX_POPULATION}\n")));
+        assert!(USAGE.contains(&format!(
+            "of at most {} bytes",
+            proposal::MAX_PROPOSAL_BYTES
+        )));
+        assert!(USAGE.contains(&format!("{MAX_EXPECTATION} characters")));
+        assert!(USAGE.contains(&format!("at most {COMPARED_GENERATIONS} generations")));
         let help = [OsString::from("start"), OsString::from("--help")];
         let finished = execute(&help, &mut Vec::new()).unwrap();
         assert_eq!((finished.stdout.as_str(), finished.code), (USAGE, 0));
